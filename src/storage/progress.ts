@@ -8,6 +8,7 @@ export function createDefaultProgress(): PlayerProgress {
     levelsCompleted: 0,
     totalStars: 0,
     highestScore: 0,
+    endlessHighScore: 0,
     levelStars: {},
     masterVolume: 0.8,
   };
@@ -41,6 +42,10 @@ export function loadProgress(storage: Storage | undefined = globalThis.localStor
         typeof parsed.highestScore === 'number' && parsed.highestScore >= 0
           ? parsed.highestScore
           : fallback.highestScore,
+      endlessHighScore:
+        typeof parsed.endlessHighScore === 'number' && parsed.endlessHighScore >= 0
+          ? parsed.endlessHighScore
+          : fallback.endlessHighScore,
       levelStars:
         parsed.levelStars && typeof parsed.levelStars === 'object' && !Array.isArray(parsed.levelStars)
           ? { ...parsed.levelStars }

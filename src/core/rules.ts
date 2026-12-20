@@ -2,72 +2,124 @@ import type {
   GridPos,
   LevelConfig,
   LevelObjective,
+  MoveClassification,
+  MoveTier,
   PlayerProgress,
+  SelectionState,
+  SpecialPieceType,
   TileColorId,
 } from './types';
 
-/** Return true if two distinct cells are 8-directionally adjacent (including diagonals). */
-export function isAdjacent(a: GridPos, b: GridPos): boolean {
-  const dx = Math.abs(a.col - b.col);
-  const dy = Math.abs(a.row - b.row);
-  return (dx > 0 || dy > 0) && dx <= 1 && dy <= 1;
+/** Maximum number of tactical Swap charges a player can hold. */
+export const MAX_SWAP_CHARGES = 5;
+
+/** Swap progress points needed to earn +1 tactical Swap charge. */
+export const SWAP_PROGRESS_PER_CHARGE = 2;
+
+/** Return true if two coordinates reference the same grid cell. */
+export function posEquals(a: GridPos, b: GridPos): boolean {
+  return a.col === b.col && a.row === b.row;
+}
+
+/** Return true if two cells are orthogonally adjacent (up, down, left, right only). */
+export function isOrthogonalAdjacent(a: GridPos, b: GridPos): boolean {
+  return Math.abs(a.col - b.col) + Math.abs(a.row - b.row) === 1;
 }
 
 /** Return true if `pos` already exists in the current selection path. */
 export function isInPath(path: readonly GridPos[], pos: GridPos): boolean {
-  return path.some((item) => item.col === pos.col && item.row === pos.row);
+  return path.some((item) => posEquals(item, pos));
 }
 
-/**
- * Return true if dragging onto `candidate` steps back to the immediately preceding tile.
- * Enables smooth undo-while-dragging in Phase 1 input handling.
- */
-export function isBacktrackStep(path: readonly GridPos[], candidate: GridPos): boolean {
-  if (path.length < 2) {
-    return false;
-  }
-  const previous = path[path.length - 2];
-  return (
-    previous !== undefined &&
-    previous.col === candidate.col &&
-    previous.row === candidate.row
-  );
+/** Create an empty selection state. */
+export function createEmptySelection(): SelectionState {
+  return { path: [], isLoop: false };
 }
 
+export type SelectionStepAction =
+  | 'start'
+  | 'extend'
+  | 'backtrack'
+  | 'close_loop'
+  | 'unclose_loop'
+  | 'noop';
+
 /**
- * Enforce straight-line selection rules:
- * - An empty path accepts any cell.
- * - A 1-cell path accepts any adjacent neighbor.
- * - A 2+-cell path only accepts the next cell along the locked (dx, dy) direction.
- * - Duplicate cells are always rejected.
+ * Advance a 4-directional Snake Path selection by one candidate cell.
+ *
+ * Rules:
+ * - Empty path starts at `candidate`.
+ * - Dragging back onto `path[length - 2]` smoothly backtracks (or uncloses a locked loop).
+ * - Only orthogonal neighbors (4-way) are accepted.
+ * - Returning to an earlier cell when `path.length >= 4` closes a loop without duplicating the cell.
  */
-export function canExtendSelection(path: readonly GridPos[], next: GridPos): boolean {
+export function stepSelection(
+  selection: SelectionState,
+  candidate: GridPos,
+): { next: SelectionState; action: SelectionStepAction } {
+  const { path, isLoop } = selection;
+
   if (path.length === 0) {
-    return true;
-  }
-  if (isInPath(path, next)) {
-    return false;
+    return {
+      next: { path: [{ col: candidate.col, row: candidate.row }], isLoop: false },
+      action: 'start',
+    };
   }
 
   const last = path[path.length - 1];
-  if (last === undefined) {
-    return false;
+  if (last === undefined || posEquals(last, candidate)) {
+    return { next: selection, action: 'noop' };
   }
 
-  if (path.length === 1) {
-    return isAdjacent(last, next);
+  const prev = path.length >= 2 ? path[path.length - 2] : undefined;
+
+  if (isLoop) {
+    if (prev !== undefined && posEquals(prev, candidate)) {
+      return {
+        next: { path: path.map((p) => ({ col: p.col, row: p.row })), isLoop: false },
+        action: 'unclose_loop',
+      };
+    }
+    return { next: selection, action: 'noop' };
   }
 
-  const first = path[0];
-  const second = path[1];
-  if (first === undefined || second === undefined) {
-    return false;
+  if (prev !== undefined && posEquals(prev, candidate)) {
+    return {
+      next: {
+        path: path.slice(0, -1).map((p) => ({ col: p.col, row: p.row })),
+        isLoop: false,
+      },
+      action: 'backtrack',
+    };
   }
 
-  const dirX = second.col - first.col;
-  const dirY = second.row - first.row;
+  if (!isOrthogonalAdjacent(last, candidate)) {
+    return { next: selection, action: 'noop' };
+  }
 
-  return next.col === last.col + dirX && next.row === last.row + dirY;
+  const existingIndex = path.findIndex((item) => posEquals(item, candidate));
+  if (existingIndex === -1) {
+    return {
+      next: {
+        path: [...path.map((p) => ({ col: p.col, row: p.row })), { col: candidate.col, row: candidate.row }],
+        isLoop: false,
+      },
+      action: 'extend',
+    };
+  }
+
+  if (path.length >= 4) {
+    return {
+      next: {
+        path: path.map((p) => ({ col: p.col, row: p.row })),
+        isLoop: true,
+        loopAnchor: { col: candidate.col, row: candidate.row },
+      },
+      action: 'close_loop',
+    };
+  }
+
+  return { next: selection, action: 'noop' };
 }
 
 /** Sum the numeric values of the selected tiles. */
@@ -88,21 +140,73 @@ export function isValidMove(values: readonly number[]): boolean {
   return sum > 0 && sum % 10 === 0;
 }
 
-/** Return the score multiplier awarded for longer chains. */
-export function calculateBonusMultiplier(selectionLength: number): number {
-  if (selectionLength >= 6) {
-    return 2.0;
-  }
-  if (selectionLength >= 4) {
-    return 1.5;
-  }
-  return 1.0;
-}
-
-/** Calculate total points earned for a valid move, including chain multiplier. */
-export function calculateMoveScore(values: readonly number[]): number {
+/**
+ * Classify a selection according to the Rule-of-10 Escalator:
+ * - Closed loop (`sum % 10 === 0`): `loop_burst` (3.0×, clears matching digit, +2 swap progress, +2 Endless move bonus)
+ * - `sum >= 30`: `overdrive` (3.0×, spawns `bomb`, +2 swap progress, +2 Endless move bonus)
+ * - `sum >= 20`: `double_ten` (2.0×, spawns `line_clear`, +2 swap progress, +1 Endless move bonus)
+ * - `sum === 10` (3+ tiles): `precision` (1.5×, +1 swap progress, +0 Endless move bonus)
+ * - `sum === 10` (2 tiles): `pair` (1.0×, +0 swap progress, +0 Endless move bonus)
+ */
+export function classifyMove(values: readonly number[], isLoop: boolean): MoveClassification {
   const sum = calculateSelectionSum(values);
-  return sum * calculateBonusMultiplier(values.length);
+  if (values.length < 2 || sum <= 0 || sum % 10 !== 0) {
+    return {
+      valid: false,
+      sum,
+      tier: null,
+      multiplier: 0,
+      score: 0,
+      swapChargeGain: 0,
+      endlessMoveBonus: 0,
+    };
+  }
+
+  let tier: MoveTier;
+  let multiplier: number;
+  let spawnSpecial: SpecialPieceType | undefined;
+  let swapChargeGain: number;
+  let endlessMoveBonus: number;
+
+  if (isLoop) {
+    tier = 'loop_burst';
+    multiplier = 3.0;
+    swapChargeGain = 2;
+    endlessMoveBonus = 2;
+  } else if (sum >= 30) {
+    tier = 'overdrive';
+    multiplier = 3.0;
+    spawnSpecial = 'bomb';
+    swapChargeGain = 2;
+    endlessMoveBonus = 2;
+  } else if (sum >= 20) {
+    tier = 'double_ten';
+    multiplier = 2.0;
+    spawnSpecial = 'line_clear';
+    swapChargeGain = 2;
+    endlessMoveBonus = 1;
+  } else if (values.length >= 3) {
+    tier = 'precision';
+    multiplier = 1.5;
+    swapChargeGain = 1;
+    endlessMoveBonus = 0;
+  } else {
+    tier = 'pair';
+    multiplier = 1.0;
+    swapChargeGain = 0;
+    endlessMoveBonus = 0;
+  }
+
+  return {
+    valid: true,
+    sum,
+    tier,
+    multiplier,
+    score: Math.round(sum * multiplier),
+    ...(spawnSpecial ? { spawnSpecial } : {}),
+    swapChargeGain,
+    endlessMoveBonus,
+  };
 }
 
 /** Determine earned stars (0..3) from a score or clear count against ascending thresholds. */
@@ -136,7 +240,7 @@ export function isObjectiveComplete(
 }
 
 /**
- * Compute updated player progress after completing a level (pure & immutable).
+ * Compute updated player progress after completing a Journey level (pure & immutable).
  * Uses `?? 0` instead of the legacy GML `|| 0` boolean trap so `totalStars` stays accurate.
  */
 export function applyLevelCompletion(
@@ -159,7 +263,18 @@ export function applyLevelCompletion(
     levelsCompleted: Math.max(progress.levelsCompleted, level.id),
     totalStars,
     highestScore: Math.max(progress.highestScore, score),
+    endlessHighScore: progress.endlessHighScore,
     levelStars: nextLevelStars,
     masterVolume: progress.masterVolume,
+  };
+}
+
+/** Compute updated player progress after an Endless run ends. */
+export function applyEndlessScore(progress: PlayerProgress, score: number): PlayerProgress {
+  return {
+    ...progress,
+    highestScore: Math.max(progress.highestScore, score),
+    endlessHighScore: Math.max(progress.endlessHighScore, score),
+    levelStars: { ...progress.levelStars },
   };
 }

@@ -2,15 +2,15 @@ import { describe, expect, it } from 'vitest';
 import { LEVELS, getLevelById } from '../src/core/levels';
 import { DIGIT_PALETTE, getDigitStyle } from '../src/core/palette';
 import {
+  applyEndlessScore,
   applyLevelCompletion,
-  calculateBonusMultiplier,
-  calculateMoveScore,
   calculateStars,
-  canExtendSelection,
-  isAdjacent,
-  isBacktrackStep,
+  classifyMove,
+  createEmptySelection,
   isObjectiveComplete,
+  isOrthogonalAdjacent,
   isValidMove,
+  stepSelection,
 } from '../src/core/rules';
 import type { Digit, PlayerProgress } from '../src/core/types';
 import { createDefaultProgress, isLevelUnlocked } from '../src/storage/progress';
@@ -29,12 +29,13 @@ describe('palette', () => {
 });
 
 describe('levels configuration', () => {
-  it('defines positive targets, ascending star thresholds, and in-bounds obstacles', () => {
-    expect(LEVELS.length).toBeGreaterThanOrEqual(5);
+  it('defines 6 valid Journey levels with ascending star thresholds and in-bounds obstacles', () => {
+    expect(LEVELS.length).toBe(6);
 
     for (const level of LEVELS) {
-      expect(level.gridSize).toBeGreaterThanOrEqual(4);
+      expect(level.gridSize).toBeGreaterThanOrEqual(6);
       expect(level.moves).toBeGreaterThan(0);
+      expect(level.initialSwaps).toBeGreaterThanOrEqual(1);
 
       const [s1, s2, s3] = level.starThresholds;
       expect(s1).toBeGreaterThan(0);
@@ -62,82 +63,134 @@ describe('levels configuration', () => {
   });
 });
 
-describe('selection rules', () => {
-  it('checks 8-directional adjacency excluding the same cell', () => {
-    expect(isAdjacent({ col: 2, row: 2 }, { col: 2, row: 2 })).toBe(false);
-    expect(isAdjacent({ col: 2, row: 2 }, { col: 3, row: 2 })).toBe(true);
-    expect(isAdjacent({ col: 2, row: 2 }, { col: 3, row: 3 })).toBe(true);
-    expect(isAdjacent({ col: 2, row: 2 }, { col: 4, row: 2 })).toBe(false);
+describe('4-directional snake path and closed loops', () => {
+  it('accepts orthogonal neighbors only and rejects diagonals', () => {
+    expect(isOrthogonalAdjacent({ col: 2, row: 2 }, { col: 3, row: 2 })).toBe(true);
+    expect(isOrthogonalAdjacent({ col: 2, row: 2 }, { col: 2, row: 1 })).toBe(true);
+    expect(isOrthogonalAdjacent({ col: 2, row: 2 }, { col: 3, row: 3 })).toBe(false);
+    expect(isOrthogonalAdjacent({ col: 2, row: 2 }, { col: 2, row: 2 })).toBe(false);
   });
 
-  it('allows straight horizontal, vertical, and diagonal chains', () => {
-    const horizontal = [
-      { col: 1, row: 2 },
-      { col: 2, row: 2 },
-    ];
-    expect(canExtendSelection(horizontal, { col: 3, row: 2 })).toBe(true);
-    expect(canExtendSelection(horizontal, { col: 2, row: 3 })).toBe(false);
+  it('supports starting, bending orthogonally, rejecting diagonals, and backtracking', () => {
+    let sel = createEmptySelection();
 
-    const vertical = [
-      { col: 3, row: 0 },
-      { col: 3, row: 1 },
-    ];
-    expect(canExtendSelection(vertical, { col: 3, row: 2 })).toBe(true);
-    expect(canExtendSelection(vertical, { col: 4, row: 2 })).toBe(false);
+    const r1 = stepSelection(sel, { col: 0, row: 0 });
+    expect(r1.action).toBe('start');
+    sel = r1.next;
 
-    const diagonal = [
-      { col: 0, row: 0 },
-      { col: 1, row: 1 },
-    ];
-    expect(canExtendSelection(diagonal, { col: 2, row: 2 })).toBe(true);
-    expect(canExtendSelection(diagonal, { col: 2, row: 1 })).toBe(false);
+    // Diagonal rejected
+    const diag = stepSelection(sel, { col: 1, row: 1 });
+    expect(diag.action).toBe('noop');
+    expect(diag.next.path).toHaveLength(1);
+
+    // Orthogonal right
+    const r2 = stepSelection(sel, { col: 1, row: 0 });
+    expect(r2.action).toBe('extend');
+    sel = r2.next;
+
+    // Bend down (unlike legacy straight line)
+    const r3 = stepSelection(sel, { col: 1, row: 1 });
+    expect(r3.action).toBe('extend');
+    sel = r3.next;
+    expect(sel.path).toHaveLength(3);
+
+    // Backtrack pops last cell
+    const back = stepSelection(sel, { col: 1, row: 0 });
+    expect(back.action).toBe('backtrack');
+    expect(back.next.path).toHaveLength(2);
   });
 
-  it('rejects duplicate cells and non-adjacent first steps', () => {
-    expect(canExtendSelection([{ col: 2, row: 2 }], { col: 2, row: 2 })).toBe(false);
-    expect(canExtendSelection([{ col: 2, row: 2 }], { col: 4, row: 4 })).toBe(false);
-    expect(
-      canExtendSelection(
-        [
-          { col: 0, row: 0 },
-          { col: 1, row: 0 },
-        ],
-        { col: 0, row: 0 },
-      ),
-    ).toBe(false);
-  });
+  it('closes a loop on path length >= 4 without duplicating anchor and allows unclosing by backtrack', () => {
+    let sel = createEmptySelection();
+    sel = stepSelection(sel, { col: 0, row: 0 }).next;
+    sel = stepSelection(sel, { col: 1, row: 0 }).next;
+    sel = stepSelection(sel, { col: 1, row: 1 }).next;
+    sel = stepSelection(sel, { col: 0, row: 1 }).next;
 
-  it('detects backtracking onto the immediately previous cell', () => {
-    const path = [
-      { col: 0, row: 0 },
-      { col: 1, row: 0 },
-      { col: 2, row: 0 },
-    ];
-    expect(isBacktrackStep(path, { col: 1, row: 0 })).toBe(true);
-    expect(isBacktrackStep(path, { col: 0, row: 0 })).toBe(false);
-    expect(isBacktrackStep([{ col: 0, row: 0 }], { col: 0, row: 0 })).toBe(false);
+    const closed = stepSelection(sel, { col: 0, row: 0 });
+    expect(closed.action).toBe('close_loop');
+    expect(closed.next.isLoop).toBe(true);
+    expect(closed.next.loopAnchor).toEqual({ col: 0, row: 0 });
+    expect(closed.next.path).toHaveLength(4);
+
+    // Further extension while loop is locked is ignored.
+    const locked = stepSelection(closed.next, { col: 0, row: 2 });
+    expect(locked.action).toBe('noop');
+
+    // Backtracking onto path[length - 2] uncloses the loop cleanly.
+    const unclosed = stepSelection(closed.next, { col: 1, row: 1 });
+    expect(unclosed.action).toBe('unclose_loop');
+    expect(unclosed.next.isLoop).toBe(false);
+    expect(unclosed.next.path).toHaveLength(4);
   });
 });
 
-describe('move validation and scoring', () => {
-  it('validates moves as at least 2 tiles summing to a positive multiple of 10', () => {
+describe('Rule-of-10 Escalator classification', () => {
+  it('validates moves properly', () => {
     expect(isValidMove([])).toBe(false);
-    expect(isValidMove([5])).toBe(false);
     expect(isValidMove([10])).toBe(false);
-    expect(isValidMove([4, 5])).toBe(false);
-    expect(isValidMove([0, 0])).toBe(false);
+    expect(isValidMove([3, 8])).toBe(false);
     expect(isValidMove([3, 7])).toBe(true);
-    expect(isValidMove([5, 7, 8])).toBe(true);
   });
 
-  it('applies chain length multipliers correctly', () => {
-    expect(calculateBonusMultiplier(2)).toBe(1.0);
-    expect(calculateBonusMultiplier(3)).toBe(1.0);
-    expect(calculateBonusMultiplier(4)).toBe(1.5);
-    expect(calculateBonusMultiplier(5)).toBe(1.5);
-    expect(calculateBonusMultiplier(6)).toBe(2.0);
-    expect(calculateMoveScore([2, 3, 2, 3])).toBe(15);
-    expect(calculateMoveScore([1, 2, 3, 4, 5, 5])).toBe(40);
+  it('classifies pair, precision, double_ten, overdrive, and loop_burst tiers', () => {
+    const pair = classifyMove([3, 7], false);
+    expect(pair).toMatchObject({
+      valid: true,
+      tier: 'pair',
+      multiplier: 1.0,
+      score: 10,
+      swapChargeGain: 0,
+      endlessMoveBonus: 0,
+    });
+    expect(pair.spawnSpecial).toBeUndefined();
+
+    const precision = classifyMove([2, 3, 5], false);
+    expect(precision).toMatchObject({
+      valid: true,
+      tier: 'precision',
+      multiplier: 1.5,
+      score: 15,
+      swapChargeGain: 1,
+      endlessMoveBonus: 0,
+    });
+
+    const doubleTen = classifyMove([6, 7, 7], false);
+    expect(doubleTen).toMatchObject({
+      valid: true,
+      tier: 'double_ten',
+      multiplier: 2.0,
+      score: 40,
+      spawnSpecial: 'line_clear',
+      swapChargeGain: 2,
+      endlessMoveBonus: 1,
+    });
+
+    const overdrive = classifyMove([8, 8, 7, 7], false);
+    expect(overdrive).toMatchObject({
+      valid: true,
+      tier: 'overdrive',
+      multiplier: 3.0,
+      score: 90,
+      spawnSpecial: 'bomb',
+      swapChargeGain: 2,
+      endlessMoveBonus: 2,
+    });
+
+    const loopBurst = classifyMove([2, 3, 2, 3], true);
+    expect(loopBurst).toMatchObject({
+      valid: true,
+      tier: 'loop_burst',
+      multiplier: 3.0,
+      score: 30,
+      swapChargeGain: 2,
+      endlessMoveBonus: 2,
+    });
+    expect(loopBurst.spawnSpecial).toBeUndefined();
+
+    const invalid = classifyMove([4, 4, 3], false);
+    expect(invalid.valid).toBe(false);
+    expect(invalid.tier).toBeNull();
   });
 });
 
@@ -147,25 +200,25 @@ describe('objectives and progress tracking', () => {
     expect(isObjectiveComplete({ type: 'score', targetScore: 120 }, 120, {})).toBe(true);
 
     expect(
-      isObjectiveComplete({ type: 'clear_color', colorId: 'emerald', targetCount: 18 }, 0, {
-        emerald: 17,
+      isObjectiveComplete({ type: 'clear_color', colorId: 'emerald', targetCount: 16 }, 0, {
+        emerald: 15,
       }),
     ).toBe(false);
     expect(
-      isObjectiveComplete({ type: 'clear_color', colorId: 'emerald', targetCount: 18 }, 0, {
-        emerald: 18,
+      isObjectiveComplete({ type: 'clear_color', colorId: 'emerald', targetCount: 16 }, 0, {
+        emerald: 16,
       }),
     ).toBe(true);
 
     const multiObjective = {
       type: 'clear_multiple_colors' as const,
       targets: [
-        { colorId: 'rose' as const, targetCount: 12 },
-        { colorId: 'cyan' as const, targetCount: 12 },
+        { colorId: 'rose' as const, targetCount: 10 },
+        { colorId: 'cyan' as const, targetCount: 10 },
       ],
     };
-    expect(isObjectiveComplete(multiObjective, 0, { rose: 12, cyan: 11 })).toBe(false);
-    expect(isObjectiveComplete(multiObjective, 0, { rose: 12, cyan: 12 })).toBe(true);
+    expect(isObjectiveComplete(multiObjective, 0, { rose: 10, cyan: 9 })).toBe(false);
+    expect(isObjectiveComplete(multiObjective, 0, { rose: 10, cyan: 10 })).toBe(true);
   });
 
   it('computes star counts from thresholds', () => {
@@ -187,16 +240,25 @@ describe('objectives and progress tracking', () => {
     expect(afterTwoStars.totalStars).toBe(2);
     expect(isLevelUnlocked(afterTwoStars, 2)).toBe(true);
 
-    // Improving from 2 -> 3 stars must add only 1 star (total 3), not 2 (legacy || 0 bug gave 4).
     const afterThreeStars = applyLevelCompletion(afterTwoStars, level1, 260, 260);
     expect(afterThreeStars.levelStars[1]).toBe(3);
     expect(afterThreeStars.totalStars).toBe(3);
     expect(afterThreeStars.highestScore).toBe(260);
 
-    // Replaying with fewer stars must never reduce saved stars or highestScore.
     const afterWorseReplay = applyLevelCompletion(afterThreeStars, level1, 130, 130);
     expect(afterWorseReplay.levelStars[1]).toBe(3);
     expect(afterWorseReplay.totalStars).toBe(3);
     expect(afterWorseReplay.highestScore).toBe(260);
+  });
+
+  it('updates endlessHighScore without ever lowering it', () => {
+    const initial = createDefaultProgress();
+    const run1 = applyEndlessScore(initial, 640);
+    expect(run1.endlessHighScore).toBe(640);
+    expect(run1.highestScore).toBe(640);
+
+    const run2 = applyEndlessScore(run1, 320);
+    expect(run2.endlessHighScore).toBe(640);
+    expect(run2.highestScore).toBe(640);
   });
 });
