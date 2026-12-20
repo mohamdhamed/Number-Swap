@@ -4,6 +4,8 @@ import type { ChapterTheme, GridPos, SelectionState, Tile } from '../core/types'
 
 interface VisualTile {
   id: number;
+  col: number;
+  row: number;
   x: number;
   y: number;
   targetX: number;
@@ -157,14 +159,12 @@ export class BoardRenderer {
     const inner = size - this.padding * 2 - this.gap * (gridSize - 1);
     this.cellSize = inner / gridSize;
 
-    // Snap existing visual tile targets to updated layout.
+    // Recompute visual tile targets cleanly from authoritative grid coordinates.
     for (const vt of this.visualTiles.values()) {
-      const col = Math.round((vt.targetX - this.padding - this.cellSize / 2) / (this.cellSize + this.gap));
-      const row = Math.round((vt.targetY - this.padding - this.cellSize / 2) / (this.cellSize + this.gap));
-      const center = this.gridToCenter(col, row);
+      const center = this.gridToCenter(vt.col, vt.row);
       vt.targetX = center.x;
       vt.targetY = center.y;
-      if (!vt.falling) {
+      if (!vt.falling && vt.swapTimer <= 0) {
         vt.x = center.x;
         vt.y = center.y;
       }
@@ -254,6 +254,8 @@ export class BoardRenderer {
           const start = this.gridToCenter(c, startRow);
           this.visualTiles.set(tile.id, {
             id: tile.id,
+            col: c,
+            row: r,
             x: target.x,
             y: start.y,
             targetX: target.x,
@@ -271,6 +273,8 @@ export class BoardRenderer {
             pulsePhase: Math.random() * Math.PI * 2,
           });
         } else {
+          existing.col = c;
+          existing.row = r;
           existing.targetX = target.x;
           existing.targetY = target.y;
           if (fallMeta) {
@@ -301,12 +305,16 @@ export class BoardRenderer {
     const targetA = this.gridToCenter(tileA.col, tileA.row);
     const targetB = this.gridToCenter(tileB.col, tileB.row);
 
+    vtA.col = tileA.col;
+    vtA.row = tileA.row;
     vtA.swapFromX = vtA.x;
     vtA.swapFromY = vtA.y;
     vtA.targetX = targetA.x;
     vtA.targetY = targetA.y;
     vtA.swapTimer = SWAP_DURATION;
 
+    vtB.col = tileB.col;
+    vtB.row = tileB.row;
     vtB.swapFromX = vtB.x;
     vtB.swapFromY = vtB.y;
     vtB.targetX = targetB.x;
@@ -508,8 +516,9 @@ export class BoardRenderer {
     }
 
     this.drawBoardBackground(ctx, state.theme);
-    this.drawElasticRibbon(ctx, state);
+    this.drawElasticRibbon(ctx, state, 'under');
     this.drawTiles(ctx, state);
+    this.drawElasticRibbon(ctx, state, 'over');
     this.drawBeams(ctx);
     this.drawShockwaves(ctx);
     this.drawParticles(ctx);
@@ -646,7 +655,11 @@ export class BoardRenderer {
     }
   }
 
-  private drawElasticRibbon(ctx: CanvasRenderingContext2D, state: RenderState): void {
+  private drawElasticRibbon(
+    ctx: CanvasRenderingContext2D,
+    state: RenderState,
+    layer: 'under' | 'over',
+  ): void {
     const { path, isLoop, loopAnchor } = state.selection;
     if (path.length === 0) return;
 
@@ -676,25 +689,52 @@ export class BoardRenderer {
       }
     };
 
-    // Soft outer glow stroke.
-    if (state.ribbonGlow) {
-      ctx.shadowColor = state.ribbonColor;
-      ctx.shadowBlur = 18;
+    if (layer === 'under') {
+      if (state.ribbonGlow) {
+        ctx.shadowColor = state.ribbonColor;
+        ctx.shadowBlur = 18;
+      }
+      buildPath();
+      ctx.strokeStyle = state.ribbonColor;
+      ctx.globalAlpha = state.ribbonGlow ? 0.52 : 0.3;
+      ctx.lineWidth = Math.max(10, this.cellSize * 0.28);
+      ctx.stroke();
+      ctx.restore();
+      return;
     }
 
+    // Over-tile crisp translucent ribbon so the chain is unmistakably clear without hiding digits.
+    if (state.ribbonGlow) {
+      ctx.shadowColor = state.ribbonColor;
+      ctx.shadowBlur = 12;
+    }
     buildPath();
     ctx.strokeStyle = state.ribbonColor;
-    ctx.globalAlpha = state.ribbonGlow ? 0.52 : 0.35;
-    ctx.lineWidth = Math.max(8, this.cellSize * 0.24);
+    ctx.globalAlpha = 0.48;
+    ctx.lineWidth = Math.max(7, this.cellSize * 0.16);
     ctx.stroke();
 
-    // Crisp inner core line.
     ctx.shadowBlur = 0;
     buildPath();
     ctx.strokeStyle = state.ribbonColor;
-    ctx.globalAlpha = 0.95;
-    ctx.lineWidth = Math.max(3.5, this.cellSize * 0.08);
+    ctx.globalAlpha = 0.78;
+    ctx.lineWidth = Math.max(3, this.cellSize * 0.07);
     ctx.stroke();
+
+    // Small glowing node rings at each selected cell center.
+    const ringRadius = Math.max(3.5, this.cellSize * 0.09);
+    for (const p of path) {
+      const pt = this.gridToCenter(p.col, p.row);
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, ringRadius, 0, Math.PI * 2);
+      ctx.fillStyle = state.ribbonColor;
+      ctx.globalAlpha = 0.32;
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.5;
+      ctx.globalAlpha = 0.8;
+      ctx.stroke();
+    }
 
     ctx.restore();
   }

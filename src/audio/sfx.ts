@@ -139,10 +139,10 @@ export class SoundEngine {
     }
   }
 
-  playSpecialDetonate(wave: number): void {
+  playSpecialDetonate(wave: number, delaySec = 0): void {
     const base = 240 + Math.min(wave, 4) * 55;
-    this.tone(base, 0.22, 'sawtooth', 0.11, 0, 72);
-    this.tone(base * 2, 0.16, 'triangle', 0.09, 0.02, 160);
+    this.tone(base, 0.22, 'sawtooth', 0.11, delaySec, 72);
+    this.tone(base * 2, 0.16, 'triangle', 0.09, delaySec + 0.02, 160);
   }
 
   playSwap(): void {

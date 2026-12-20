@@ -194,6 +194,32 @@ describe('resolveMove mechanics', () => {
     assertBoardFull(grid2);
   });
 
+  it('suppresses special spawning when allowedSpecialPieces excludes the earned type', () => {
+    const grid = makeGrid([
+      [6, 7, 7],
+      [1, 2, 3],
+      [4, 5, 8],
+    ]);
+
+    const { resolution } = resolveMove(
+      grid,
+      {
+        path: [
+          { col: 0, row: 0 },
+          { col: 1, row: 0 },
+          { col: 2, row: 0 }, // sum 20 -> would spawn line_clear
+        ],
+        isLoop: false,
+      },
+      { difficulty: 'easy', nextTileId: 100, allowedSpecialPieces: [], rng: () => 0.5 },
+    );
+
+    expect(resolution).not.toBeNull();
+    expect(resolution?.classification.spawnSpecial).toBe('line_clear');
+    expect(resolution?.spawnedSpecial).toBeUndefined();
+    assertBoardFull(grid);
+  });
+
   it('clears all matching digits on a closed loop burst', () => {
     const grid = makeGrid([
       [2, 3, 4],

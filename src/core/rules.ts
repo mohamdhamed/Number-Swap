@@ -16,6 +16,14 @@ export const MAX_SWAP_CHARGES = 5;
 /** Swap progress points needed to earn +1 tactical Swap charge. */
 export const SWAP_PROGRESS_PER_CHARGE = 2;
 
+/** Bonus points awarded for each leftover move when winning a Journey level. */
+export const MOVES_BONUS_PER_MOVE = 20;
+
+/** Compute final Journey level score including leftover-moves bonus. */
+export function calculateFinalLevelScore(score: number, movesLeft: number): number {
+  return score + Math.max(0, movesLeft) * MOVES_BONUS_PER_MOVE;
+}
+
 /** Return true if two coordinates reference the same grid cell. */
 export function posEquals(a: GridPos, b: GridPos): boolean {
   return a.col === b.col && a.row === b.row;

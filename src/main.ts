@@ -13,9 +13,11 @@ import { LEVELS, getLevelById } from './core/levels';
 import { COLOR_META } from './core/palette';
 import {
   MAX_SWAP_CHARGES,
+  MOVES_BONUS_PER_MOVE,
   SWAP_PROGRESS_PER_CHARGE,
   applyEndlessScore,
   applyLevelCompletion,
+  calculateFinalLevelScore,
   calculateStars,
   classifyMove,
   createEmptySelection,
@@ -61,6 +63,7 @@ interface GameSession {
   paused: boolean;
   isNewBest: boolean;
   earnedStars: 0 | 1 | 2 | 3;
+  movesBonus: number;
   lastValidKey: string;
 }
 
@@ -241,6 +244,7 @@ function startJourneyLevel(levelId: number): void {
     paused: false,
     isNewBest: false,
     earnedStars: 0,
+    movesBonus: 0,
     lastValidKey: '',
   };
 
@@ -268,6 +272,7 @@ function startEndlessMode(): void {
     paused: false,
     isNewBest: false,
     earnedStars: 0,
+    movesBonus: 0,
     lastValidKey: '',
   };
 
@@ -565,6 +570,12 @@ function enterPlayScreen(): void {
     clientToCanvas: (cx, cy) => renderer?.clientToCanvas(cx, cy) ?? { x: 0, y: 0 },
     isInteractionAllowed: () => session !== null && session.status === 'playing' && !session.paused,
     isSwapMode: () => session !== null && session.swapMode,
+    canPickSwapTile: (pos) => session !== null && isSelectableTile(getTile(session.grid, pos)),
+    onSwapInvalidPick: () => {
+      sfx.playInvalid();
+      renderer?.triggerShake(2.5, 0.12);
+      showToast('Cannot swap stone blocks');
+    },
     onDragStart: (pos, pointerPos) => handleDragStep(pos, pointerPos),
     onDragMove: (pos, pointerPos) => handleDragMove(pos, pointerPos),
     onDragEnd: () => handleDragEnd(),
@@ -643,7 +654,8 @@ function handleDragMove(pos: GridPos | null, pointerPos: { x: number; y: number 
 function handleDragEnd(): void {
   if (!session || !renderer) return;
   const current = session;
-  const hadSelection = current.selection.path.length > 0;
+  const selectionLength = current.selection.path.length;
+  const hadSelection = selectionLength > 0;
   current.pointerPos = null;
   current.lastValidKey = '';
 
@@ -656,12 +668,13 @@ function handleDragEnd(): void {
     difficulty: endlessCfg.difficulty,
     nextTileId: current.nextTileId,
     spawnIceChance: endlessCfg.spawnIceChance,
+    ...(current.level ? { allowedSpecialPieces: current.level.allowedSpecialPieces } : {}),
   });
 
   current.selection = createEmptySelection();
 
   if (!resolution) {
-    if (hadSelection) {
+    if (selectionLength >= 2) {
       sfx.playInvalid();
       renderer.triggerShake(2.5, 0.12);
     }
@@ -705,7 +718,7 @@ function handleDragEnd(): void {
   }
   for (const wave of resolution.detonationWaves) {
     if (wave.type !== 'loop_burst') {
-      sfx.playSpecialDetonate(wave.wave);
+      sfx.playSpecialDetonate(wave.wave, Math.max(0, wave.wave - 1) * 0.1);
     }
   }
   if (resolution.didShuffle) {
@@ -765,27 +778,15 @@ function handleMuteToggle(): void {
   updateHud();
 }
 
-function getLevelMetric(s: GameSession): number {
-  if (!s.level) return s.score;
-  const obj = s.level.objective;
-  switch (obj.type) {
-    case 'score':
-      return s.score;
-    case 'clear_color':
-      return s.colorsCleared[obj.colorId] ?? 0;
-    case 'clear_multiple_colors':
-      return obj.targets.reduce((sum, t) => sum + (s.colorsCleared[t.colorId] ?? 0), 0);
-  }
-}
-
 function checkSessionEnd(s: GameSession): void {
   if (s.mode === 'journey' && s.level) {
     if (isObjectiveComplete(s.level.objective, s.score, s.colorsCleared)) {
       s.status = 'won';
-      const metric = getLevelMetric(s);
-      s.earnedStars = calculateStars(metric, s.level.starThresholds);
-      s.isNewBest = s.score > progress.highestScore;
-      progress = applyLevelCompletion(progress, s.level, s.score, metric);
+      s.movesBonus = s.movesLeft * MOVES_BONUS_PER_MOVE;
+      const finalScore = calculateFinalLevelScore(s.score, s.movesLeft);
+      s.earnedStars = calculateStars(finalScore, s.level.starThresholds);
+      s.isNewBest = finalScore > progress.highestScore;
+      progress = applyLevelCompletion(progress, s.level, finalScore, finalScore);
       saveProgress(progress);
       sfx.playWin();
       renderer?.triggerVictoryConfetti();
@@ -936,8 +937,9 @@ function updateSumBar(): void {
   const info = classifyMove(values, s.selection.isLoop);
 
   if (!info.valid) {
+    const detail = values.length > 5 ? `${values.length} tiles` : values.join(' + ');
     sumBarEl.innerHTML = `
-      <span>Sum: <strong>${info.sum}</strong> (${values.join(' + ')})</span>
+      <span>Sum: <strong>${info.sum}</strong> (${detail})</span>
       <span class="sum-badge">NEED ${10 - (info.sum % 10)}</span>
     `;
     return;
@@ -999,11 +1001,13 @@ function renderModal(): void {
     });
   } else if (s.status === 'won' && s.level) {
     const nextLevel = getLevelById(s.level.id + 1);
+    const finalScore = calculateFinalLevelScore(s.score, s.movesLeft);
+    const bonusText = s.movesBonus > 0 ? ` (+${s.movesBonus} moves bonus)` : '';
     card.innerHTML = `
       <h2 class="modal-title">Level Complete!</h2>
       <div class="modal-stars" aria-label="${s.earnedStars} out of 3 stars">${'★'.repeat(s.earnedStars)}${'☆'.repeat(3 - s.earnedStars)}</div>
       ${s.isNewBest ? '<span class="new-best-badge">New High Score</span>' : ''}
-      <p class="modal-stat">Score: <strong>${s.score}</strong> · Moves left: <strong>${s.movesLeft}</strong></p>
+      <p class="modal-stat">Score: <strong>${finalScore}</strong>${bonusText}</p>
       <div class="modal-actions">
         ${nextLevel ? '<button type="button" class="btn btn-primary" data-action="next">Next Level</button>' : ''}
         <button type="button" class="btn btn-secondary" data-action="replay">Play Again</button>

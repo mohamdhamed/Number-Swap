@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { LEVELS, getLevelById } from '../src/core/levels';
 import { DIGIT_PALETTE, getDigitStyle } from '../src/core/palette';
 import {
+  MOVES_BONUS_PER_MOVE,
   applyEndlessScore,
   applyLevelCompletion,
+  calculateFinalLevelScore,
   calculateStars,
   classifyMove,
   createEmptySelection,
@@ -221,11 +223,20 @@ describe('objectives and progress tracking', () => {
     expect(isObjectiveComplete(multiObjective, 0, { rose: 10, cyan: 10 })).toBe(true);
   });
 
-  it('computes star counts from thresholds', () => {
+  it('computes final level score with leftover moves bonus and star counts', () => {
+    expect(calculateFinalLevelScore(120, 0)).toBe(120);
+    expect(calculateFinalLevelScore(120, 5)).toBe(120 + 5 * MOVES_BONUS_PER_MOVE);
+    expect(calculateFinalLevelScore(120, -2)).toBe(120);
+
     expect(calculateStars(50, [100, 200, 300])).toBe(0);
     expect(calculateStars(100, [100, 200, 300])).toBe(1);
     expect(calculateStars(250, [100, 200, 300])).toBe(2);
     expect(calculateStars(300, [100, 200, 300])).toBe(3);
+
+    const level3 = getLevelById(3);
+    const level4 = getLevelById(4);
+    expect(level3?.starThresholds).toEqual([180, 320, 460]);
+    expect(level4?.starThresholds).toEqual([220, 380, 540]);
   });
 
   it('updates totalStars accurately on replay improvement (regression test for GML || 0 bug)', () => {
@@ -234,21 +245,21 @@ describe('objectives and progress tracking', () => {
     if (!level1) return;
 
     const initial: PlayerProgress = createDefaultProgress();
-    const afterTwoStars = applyLevelCompletion(initial, level1, 180, 180);
+    const afterTwoStars = applyLevelCompletion(initial, level1, 240, 240);
     expect(afterTwoStars.levelsCompleted).toBe(1);
     expect(afterTwoStars.levelStars[1]).toBe(2);
     expect(afterTwoStars.totalStars).toBe(2);
     expect(isLevelUnlocked(afterTwoStars, 2)).toBe(true);
 
-    const afterThreeStars = applyLevelCompletion(afterTwoStars, level1, 260, 260);
+    const afterThreeStars = applyLevelCompletion(afterTwoStars, level1, 360, 360);
     expect(afterThreeStars.levelStars[1]).toBe(3);
     expect(afterThreeStars.totalStars).toBe(3);
-    expect(afterThreeStars.highestScore).toBe(260);
+    expect(afterThreeStars.highestScore).toBe(360);
 
     const afterWorseReplay = applyLevelCompletion(afterThreeStars, level1, 130, 130);
     expect(afterWorseReplay.levelStars[1]).toBe(3);
     expect(afterWorseReplay.totalStars).toBe(3);
-    expect(afterWorseReplay.highestScore).toBe(260);
+    expect(afterWorseReplay.highestScore).toBe(360);
   });
 
   it('updates endlessHighScore without ever lowering it', () => {

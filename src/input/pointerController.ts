@@ -6,6 +6,8 @@ export interface PointerControllerCallbacks {
   clientToCanvas: (clientX: number, clientY: number) => { x: number; y: number };
   isInteractionAllowed: () => boolean;
   isSwapMode: () => boolean;
+  canPickSwapTile: (pos: GridPos) => boolean;
+  onSwapInvalidPick?: () => void;
   onDragStart: (pos: GridPos, pointerPos: { x: number; y: number }) => void;
   onDragMove: (pos: GridPos | null, pointerPos: { x: number; y: number }) => void;
   onDragEnd: () => void;
@@ -32,6 +34,11 @@ export class PointerController {
     if (this.cb.isSwapMode()) {
       const pos = this.cb.screenToGrid(e.clientX, e.clientY);
       if (!pos) return;
+
+      if (!this.cb.canPickSwapTile(pos)) {
+        this.cb.onSwapInvalidPick?.();
+        return;
+      }
 
       if (!this.swapFirstPick) {
         this.swapFirstPick = pos;

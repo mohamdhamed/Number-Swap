@@ -440,9 +440,17 @@ canvas {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   min-height: 42px;
   font-size: 0.9rem;
   transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.sum-bar > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sum-bar--ready {
@@ -549,7 +557,7 @@ canvas {
 /* Toast */
 .toast {
   position: fixed;
-  top: calc(18px + env(safe-area-inset-top));
+  bottom: calc(84px + env(safe-area-inset-bottom));
   left: 50%;
   transform: translateX(-50%);
   background: rgba(19, 28, 49, 0.96);
@@ -562,13 +570,14 @@ canvas {
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
   z-index: 50;
   pointer-events: none;
+  white-space: nowrap;
   animation: fadeSlide 0.2s ease;
 }
 
 @keyframes fadeSlide {
   from {
     opacity: 0;
-    transform: translate(-50%, -8px);
+    transform: translate(-50%, 8px);
   }
   to {
     opacity: 1;

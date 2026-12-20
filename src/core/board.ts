@@ -58,6 +58,7 @@ export interface ResolveMoveOptions {
   difficulty: Difficulty;
   nextTileId: number;
   spawnIceChance?: number;
+  allowedSpecialPieces?: readonly SpecialPieceType[];
   rng?: () => number;
 }
 
@@ -626,7 +627,10 @@ export function resolveMove(
 
   // 7. Spawn earned special piece at the last position of the drag path.
   let spawnedSpecial: MoveResolution['spawnedSpecial'];
-  if (classification.spawnSpecial) {
+  const specialAllowed =
+    classification.spawnSpecial !== undefined &&
+    (!options.allowedSpecialPieces || options.allowedSpecialPieces.includes(classification.spawnSpecial));
+  if (classification.spawnSpecial && specialAllowed) {
     const lastPos = path[path.length - 1];
     const prevPos = path[path.length - 2];
     if (lastPos) {
