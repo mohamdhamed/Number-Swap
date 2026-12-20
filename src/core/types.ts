@@ -4,6 +4,32 @@ export type Digit = 1 | 2 | 3 | 4 | 5 | 6;
 /** Six maximally distinct semantic color IDs mapped 1:1 to digits 1..6. */
 export type TileColorId = 'cyan' | 'emerald' | 'amber' | 'orange' | 'rose' | 'violet';
 
+/** Arithmetic operator attached to a tile (`'+'` is the default clean tile). */
+export type TileOperator = '+' | '-' | '*' | '/';
+
+/** Progressive operator spawning rules per level or Endless mode. */
+export interface OperatorConfig {
+  allowed: readonly TileOperator[];
+  /** Probability [0..0.30] that a tile spawns with a non-addition operator. */
+  nonAddRatio: number;
+}
+
+/** Single operand inside a sequential left-to-right expression path. */
+export interface PathOperand {
+  value: number;
+  operator: TileOperator;
+}
+
+/** Multi-theorem number theory rule controlling valid move results. */
+export type NumberTheoryRule =
+  | { kind: 'multiples'; base: number }
+  | { kind: 'fibonacci'; minVal: number }
+  | { kind: 'squares'; minVal: number }
+  | { kind: 'primes'; minVal: number };
+
+/** Selectable Endless mode theorem variants. */
+export type EndlessTheoremId = 'target_queue' | 'fibonacci' | 'squares' | 'primes';
+
 /** Power-up special piece types spawned by high-value chains. */
 export type SpecialPieceType = 'line_clear' | 'bomb';
 
@@ -38,6 +64,8 @@ export interface Tile {
   value: Digit | null;
   /** `null` for non-numbered items (`stone` and `key`). */
   colorId: TileColorId | null;
+  /** Operator applied when this tile is visited after the 1st tile in a drag. */
+  operator: TileOperator;
   col: number;
   row: number;
   special?: SpecialPieceType;
@@ -54,9 +82,11 @@ export interface SelectionState {
   loopAnchor?: GridPos;
 }
 
-/** Escalator classification result for a candidate move against `targetSum`. */
+/** Escalator classification result for a candidate move against `rule`. */
 export interface MoveClassification {
   valid: boolean;
+  validExpression: boolean;
+  /** Evaluated sequential result (or intermediate value before an invalid op). */
   sum: number;
   tier: MoveTier | null;
   multiplier: number;
@@ -97,14 +127,27 @@ export interface CountdownSpawn {
   turns: number;
 }
 
+/** Chapter grouping metadata displayed in the Journey view. */
+export interface ChapterInfo {
+  id: 1 | 2 | 3 | 4;
+  title: string;
+  subtitle: string;
+  theme: ChapterTheme;
+  theoremSummary: string;
+  rulePreview: string;
+}
+
 /** Complete configuration for a single playable Journey level. */
 export interface LevelConfig {
   id: number;
+  chapterId: 1 | 2 | 3 | 4;
   name: string;
   tag?: LevelTag;
   gridSize: number;
   moves: number;
   difficulty: 'easy' | 'medium' | 'hard';
+  rule: NumberTheoryRule;
+  operatorConfig: OperatorConfig;
   objective: LevelObjective;
   starThresholds: readonly [number, number, number];
   theme: ChapterTheme;

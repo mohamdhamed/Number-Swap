@@ -1,5 +1,6 @@
 import type { BoardGrid, DetonationWave, MoveResolution, TileMoveAnimationMeta } from '../core/board';
 import { COLOR_META } from '../core/palette';
+import { getOperatorSymbol } from '../core/theorems';
 import type { ChapterTheme, GridPos, SelectionState, Tile } from '../core/types';
 
 interface VisualTile {
@@ -1094,6 +1095,42 @@ export class BoardRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillStyle = tile.obstacle === 'ice' ? '#082f49' : style.text;
       ctx.fillText(String(tile.value), 0, 1);
+    }
+
+    // Operator badge in top-left corner (`+` is default clean tile with no badge).
+    if (tile.operator !== '+') {
+      const firstInPath = state.selection.path[0];
+      const isStartTile =
+        firstInPath !== undefined && firstInPath.col === tile.col && firstInPath.row === tile.row;
+
+      let bg = '#9f1239';
+      let border = '#fda4af';
+      if (tile.operator === '*') {
+        bg = '#92400e';
+        border = '#fde047';
+      } else if (tile.operator === '/') {
+        bg = '#155e75';
+        border = '#67e8f9';
+      }
+
+      const ox = -half + 10;
+      const oy = -half + 10;
+      ctx.save();
+      ctx.translate(ox, oy);
+      ctx.globalAlpha = isStartTile ? 0.35 : 0.96;
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.2, 0, Math.PI * 2);
+      ctx.fillStyle = bg;
+      ctx.fill();
+      ctx.strokeStyle = border;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.font = `900 12.5px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(getOperatorSymbol(tile.operator), 0, 0.5);
+      ctx.restore();
     }
 
     // Countdown timer pill in top-right corner.

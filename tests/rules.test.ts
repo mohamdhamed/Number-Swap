@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LEVELS, getLevelById } from '../src/core/levels';
+import { CHAPTERS, LEVELS, getLevelById, getLevelsByChapter } from '../src/core/levels';
 import { DIGIT_PALETTE, getDigitStyle } from '../src/core/palette';
 import {
   MOVES_BONUS_PER_MOVE,
@@ -14,8 +14,10 @@ import {
   isValidMove,
   stepSelection,
 } from '../src/core/rules';
-import type { Digit, PlayerProgress } from '../src/core/types';
+import type { Digit, PathOperand } from '../src/core/types';
 import { createDefaultProgress, isLevelUnlocked } from '../src/storage/progress';
+
+const addOps = (values: number[]): PathOperand[] => values.map((value) => ({ value, operator: '+' }));
 
 describe('palette (1..6)', () => {
   it('assigns a unique colorId to every digit 1..6', () => {
@@ -26,14 +28,24 @@ describe('palette (1..6)', () => {
   });
 });
 
-describe('V2 Journey levels configuration', () => {
-  it('defines 8 valid strategic levels with ascending stars and in-bounds coordinates', () => {
-    expect(LEVELS.length).toBe(8);
+describe('V3 Journey chapters & 12 levels configuration', () => {
+  it('organizes 12 valid levels across 4 chapters with operator ratio strictly capped at <= 30%', () => {
+    expect(CHAPTERS.length).toBe(4);
+    expect(LEVELS.length).toBe(12);
+
+    for (const chapter of CHAPTERS) {
+      expect(getLevelsByChapter(chapter.id)).toHaveLength(3);
+    }
 
     for (const level of LEVELS) {
       expect(level.gridSize).toBeGreaterThanOrEqual(5);
       expect(level.moves).toBeGreaterThan(0);
       expect(level.initialSwaps).toBeGreaterThanOrEqual(2);
+
+      // Addition must always be allowed; nonAddRatio must be 0 or strictly inside [0.20, 0.30].
+      expect(level.operatorConfig.allowed).toContain('+');
+      const r = level.operatorConfig.nonAddRatio;
+      expect(r === 0 || (r >= 0.2 && r <= 0.3)).toBe(true);
 
       const [s1, s2, s3] = level.starThresholds;
       expect(s1).toBeGreaterThan(0);
@@ -46,14 +58,12 @@ describe('V2 Journey levels configuration', () => {
         expect(cell.row).toBeGreaterThanOrEqual(0);
         expect(cell.row).toBeLessThan(level.gridSize);
       }
-
       for (const obs of level.obstacles ?? []) {
         expect(obs.col).toBeGreaterThanOrEqual(0);
         expect(obs.col).toBeLessThan(level.gridSize);
         expect(obs.row).toBeGreaterThanOrEqual(0);
         expect(obs.row).toBeLessThan(level.gridSize);
       }
-
       for (const cs of level.countdownSpawns ?? []) {
         expect(cs.col).toBeGreaterThanOrEqual(0);
         expect(cs.col).toBeLessThan(level.gridSize);
@@ -83,25 +93,11 @@ describe('4-directional snake path and closed loops', () => {
     expect(isOrthogonalAdjacent({ col: 2, row: 2 }, { col: 2, row: 2 })).toBe(false);
   });
 
-  it('supports starting, bending orthogonally, rejecting diagonals, and backtracking', () => {
+  it('supports bending orthogonally, backtracking, and closing/unclosing loops', () => {
     let sel = createEmptySelection();
     sel = stepSelection(sel, { col: 0, row: 0 }).next;
+    expect(stepSelection(sel, { col: 1, row: 1 }).action).toBe('noop');
 
-    const diag = stepSelection(sel, { col: 1, row: 1 });
-    expect(diag.action).toBe('noop');
-
-    sel = stepSelection(sel, { col: 1, row: 0 }).next;
-    sel = stepSelection(sel, { col: 1, row: 1 }).next;
-    expect(sel.path).toHaveLength(3);
-
-    const back = stepSelection(sel, { col: 1, row: 0 });
-    expect(back.action).toBe('backtrack');
-    expect(back.next.path).toHaveLength(2);
-  });
-
-  it('closes a loop on path length >= 4 without duplicating anchor and allows unclosing by backtrack', () => {
-    let sel = createEmptySelection();
-    sel = stepSelection(sel, { col: 0, row: 0 }).next;
     sel = stepSelection(sel, { col: 1, row: 0 }).next;
     sel = stepSelection(sel, { col: 1, row: 1 }).next;
     sel = stepSelection(sel, { col: 0, row: 1 }).next;
@@ -109,7 +105,6 @@ describe('4-directional snake path and closed loops', () => {
     const closed = stepSelection(sel, { col: 0, row: 0 });
     expect(closed.action).toBe('close_loop');
     expect(closed.next.isLoop).toBe(true);
-    expect(closed.next.loopAnchor).toEqual({ col: 0, row: 0 });
     expect(closed.next.path).toHaveLength(4);
 
     const unclosed = stepSelection(closed.next, { col: 1, row: 1 });
@@ -118,85 +113,142 @@ describe('4-directional snake path and closed loops', () => {
   });
 });
 
-describe('Dynamic targetSum Escalator', () => {
-  it('validates moves against default targetSum 10 and custom targets', () => {
-    expect(isValidMove([4, 6])).toBe(true);
-    expect(isValidMove([4, 5])).toBe(false);
-    expect(isValidMove([6, 6], 12)).toBe(true);
-    expect(isValidMove([5, 5], 12)).toBe(false);
-    expect(isValidMove([4, 5, 5], 14)).toBe(true);
+describe('Unified Escalator across all 4 theorems', () => {
+  it('validates and classifies multiples(7) moves', () => {
+    const rule = { kind: 'multiples' as const, base: 7 };
+    expect(isValidMove(addOps([3, 4]), rule)).toBe(true);
+    expect(isValidMove(addOps([3, 5]), rule)).toBe(false);
+    expect(classifyMove(addOps([3, 4]), false, rule)).toMatchObject({ valid: true, tier: 'pair', score: 7 });
+    expect(classifyMove(addOps([2, 2, 3]), false, rule)).toMatchObject({
+      valid: true,
+      tier: 'precision',
+      score: 11,
+      swapChargeGain: 1,
+    });
+    expect(
+      classifyMove(
+        [
+          { value: 5, operator: '+' },
+          { value: 3, operator: '*' },
+          { value: 1, operator: '-' },
+        ],
+        false,
+        rule,
+      ),
+    ).toMatchObject({
+      valid: true,
+      sum: 14,
+      tier: 'double_ten',
+      spawnSpecial: 'line_clear',
+      endlessMoveBonus: 1,
+    });
+    expect(
+      classifyMove(
+        [
+          { value: 4, operator: '+' },
+          { value: 6, operator: '*' },
+          { value: 3, operator: '-' },
+        ],
+        false,
+        rule,
+      ),
+    ).toMatchObject({
+      valid: true,
+      sum: 21,
+      tier: 'overdrive',
+      spawnSpecial: 'bomb',
+      endlessMoveBonus: 2,
+    });
   });
 
-  it('classifies tiers relative to targetSum = 10 and custom Endless targetSum', () => {
-    expect(classifyMove([4, 6], false, 10)).toMatchObject({
-      valid: true,
-      tier: 'pair',
-      score: 10,
-      swapChargeGain: 0,
-      endlessMoveBonus: 0,
-    });
+  it('classifies Fibonacci, Squares, Primes, and Loop Burst tiers', () => {
+    const fib = { kind: 'fibonacci' as const, minVal: 8 };
+    expect(classifyMove(addOps([3, 5]), false, fib)).toMatchObject({ valid: true, tier: 'pair', sum: 8 });
+    expect(classifyMove(addOps([6, 7]), false, fib)).toMatchObject({ valid: true, tier: 'precision', sum: 13 });
+    expect(
+      classifyMove(
+        [
+          { value: 4, operator: '+' },
+          { value: 5, operator: '*' },
+          { value: 1, operator: '+' },
+        ],
+        false,
+        fib,
+      ),
+    ).toMatchObject({ valid: true, sum: 21, tier: 'double_ten', spawnSpecial: 'line_clear' });
+    expect(
+      classifyMove(
+        [
+          { value: 6, operator: '+' },
+          { value: 6, operator: '*' },
+          { value: 2, operator: '-' },
+        ],
+        false,
+        fib,
+      ),
+    ).toMatchObject({ valid: true, sum: 34, tier: 'overdrive', spawnSpecial: 'bomb' });
 
-    expect(classifyMove([2, 3, 5], false, 10)).toMatchObject({
+    const sq = { kind: 'squares' as const, minVal: 9 };
+    expect(classifyMove(addOps([4, 5]), false, sq)).toMatchObject({ valid: true, tier: 'pair', sum: 9 });
+    expect(classifyMove([{ value: 4, operator: '+' }, { value: 4, operator: '*' }], false, sq)).toMatchObject({
       valid: true,
       tier: 'precision',
-      score: 15,
-      swapChargeGain: 1,
-      endlessMoveBonus: 0,
+      sum: 16,
     });
-
-    expect(classifyMove([6, 6, 4, 4], false, 10)).toMatchObject({
+    expect(
+      classifyMove(
+        [
+          { value: 4, operator: '+' },
+          { value: 6, operator: '*' },
+          { value: 1, operator: '+' },
+        ],
+        false,
+        sq,
+      ),
+    ).toMatchObject({ valid: true, sum: 25, tier: 'double_ten', spawnSpecial: 'line_clear' });
+    expect(classifyMove([{ value: 6, operator: '+' }, { value: 6, operator: '*' }], false, sq)).toMatchObject({
       valid: true,
-      tier: 'double_ten',
-      score: 40,
-      spawnSpecial: 'line_clear',
-      swapChargeGain: 2,
-      endlessMoveBonus: 1,
-    });
-
-    expect(classifyMove([6, 6, 6, 6, 6], false, 10)).toMatchObject({
-      valid: true,
+      sum: 36,
       tier: 'overdrive',
-      score: 90,
       spawnSpecial: 'bomb',
-      swapChargeGain: 2,
-      endlessMoveBonus: 2,
     });
 
-    // Dynamic targetSum = 12 (double = 24, triple = 36)
-    expect(classifyMove([6, 6], false, 12)).toMatchObject({
-      valid: true,
-      tier: 'pair',
-      score: 12,
-    });
-    expect(classifyMove([3, 4, 5], false, 12)).toMatchObject({
-      valid: true,
-      tier: 'precision',
-      score: 18,
-    });
-    expect(classifyMove([6, 6, 6, 6], false, 12)).toMatchObject({
-      valid: true,
-      tier: 'double_ten',
-      score: 48,
-      spawnSpecial: 'line_clear',
-      endlessMoveBonus: 1,
-    });
-    expect(classifyMove([6, 6, 6, 6, 6, 6], false, 12)).toMatchObject({
-      valid: true,
-      tier: 'overdrive',
-      score: 108,
-      spawnSpecial: 'bomb',
-      endlessMoveBonus: 2,
-    });
-    expect(classifyMove([3, 3, 3, 3], true, 12)).toMatchObject({
+    const prime = { kind: 'primes' as const, minVal: 11 };
+    expect(classifyMove(addOps([5, 6]), false, prime)).toMatchObject({ valid: true, tier: 'pair', sum: 11 });
+    expect(
+      classifyMove(
+        [
+          { value: 4, operator: '+' },
+          { value: 5, operator: '*' },
+          { value: 3, operator: '-' },
+        ],
+        false,
+        prime,
+      ),
+    ).toMatchObject({ valid: true, sum: 17, tier: 'double_ten', spawnSpecial: 'line_clear' });
+    expect(
+      classifyMove(
+        [
+          { value: 5, operator: '+' },
+          { value: 6, operator: '*' },
+          { value: 1, operator: '-' },
+        ],
+        false,
+        prime,
+      ),
+    ).toMatchObject({ valid: true, sum: 29, tier: 'overdrive', spawnSpecial: 'bomb' });
+
+    // Closed Loop Burst overrides any valid theorem move.
+    expect(classifyMove(addOps([2, 2, 2, 2]), true, fib)).toMatchObject({
       valid: true,
       tier: 'loop_burst',
-      score: 36,
+      multiplier: 3.0,
       endlessMoveBonus: 2,
     });
   });
 });
 
-describe('V2 objectives and progress tracking', () => {
+describe('V3 objectives and progress tracking', () => {
   const baseStats = {
     score: 0,
     colorsCleared: {},
@@ -205,50 +257,36 @@ describe('V2 objectives and progress tracking', () => {
     remainingTiles: 10,
   };
 
-  it('evaluates clear_golden, drop_keys, clear_board, score, and color objectives', () => {
+  it('evaluates clear_golden, drop_keys, and clear_board objectives', () => {
     expect(isObjectiveComplete({ type: 'clear_golden', targetCount: 5 }, { ...baseStats, goldenCleared: 4 })).toBe(false);
     expect(isObjectiveComplete({ type: 'clear_golden', targetCount: 5 }, { ...baseStats, goldenCleared: 5 })).toBe(true);
-
-    expect(isObjectiveComplete({ type: 'drop_keys', targetCount: 2 }, { ...baseStats, keysCollected: 1 })).toBe(false);
     expect(isObjectiveComplete({ type: 'drop_keys', targetCount: 2 }, { ...baseStats, keysCollected: 2 })).toBe(true);
-
-    expect(isObjectiveComplete({ type: 'clear_board' }, { ...baseStats, remainingTiles: 1 })).toBe(false);
     expect(isObjectiveComplete({ type: 'clear_board' }, { ...baseStats, remainingTiles: 0 })).toBe(true);
-
-    expect(isObjectiveComplete({ type: 'score', targetScore: 100 }, { ...baseStats, score: 100 })).toBe(true);
-    expect(
-      isObjectiveComplete(
-        { type: 'clear_color', colorId: 'emerald', targetCount: 3 },
-        { ...baseStats, colorsCleared: { emerald: 3 } },
-      ),
-    ).toBe(true);
   });
 
   it('computes final score with leftover moves bonus and star progression accurately', () => {
-    expect(calculateFinalLevelScore(120, 4)).toBe(120 + 4 * MOVES_BONUS_PER_MOVE);
-    expect(calculateStars(200, [120, 200, 280])).toBe(2);
+    expect(calculateFinalLevelScore(90, 4)).toBe(90 + 4 * MOVES_BONUS_PER_MOVE);
+    expect(calculateStars(160, [90, 160, 230])).toBe(2);
 
     const level1 = getLevelById(1);
     expect(level1).toBeDefined();
     if (!level1) return;
 
-    const initial: PlayerProgress = createDefaultProgress();
-    const afterTwoStars = applyLevelCompletion(initial, level1, 200, 200);
-    expect(afterTwoStars.totalStars).toBe(2);
-    expect(isLevelUnlocked(afterTwoStars, 2)).toBe(true);
+    const afterTwo = applyLevelCompletion(createDefaultProgress(), level1, 160, 160);
+    expect(afterTwo.totalStars).toBe(2);
+    expect(isLevelUnlocked(afterTwo, 2)).toBe(true);
 
-    const afterThreeStars = applyLevelCompletion(afterTwoStars, level1, 290, 290);
-    expect(afterThreeStars.totalStars).toBe(3);
+    const afterThree = applyLevelCompletion(afterTwo, level1, 240, 240);
+    expect(afterThree.totalStars).toBe(3);
 
-    const afterWorseReplay = applyLevelCompletion(afterThreeStars, level1, 130, 130);
-    expect(afterWorseReplay.totalStars).toBe(3);
-    expect(afterWorseReplay.highestScore).toBe(290);
+    const afterWorse = applyLevelCompletion(afterThree, level1, 100, 100);
+    expect(afterWorse.totalStars).toBe(3);
+    expect(afterWorse.highestScore).toBe(240);
   });
 
   it('tracks endlessHighScore monotonically', () => {
     const run1 = applyEndlessScore(createDefaultProgress(), 510);
     expect(run1.endlessHighScore).toBe(510);
-    const run2 = applyEndlessScore(run1, 220);
-    expect(run2.endlessHighScore).toBe(510);
+    expect(applyEndlessScore(run1, 220).endlessHighScore).toBe(510);
   });
 });

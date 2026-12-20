@@ -1,21 +1,29 @@
 import { DIGIT_PALETTE } from './palette';
 import { classifyMove, isOrthogonalAdjacent, posEquals } from './rules';
+import { applyOperator, matchesRule } from './theorems';
 import type {
   CountdownSpawn,
   Digit,
   GridPos,
   LineOrientation,
   MoveClassification,
+  NumberTheoryRule,
   ObstaclePlacement,
+  OperatorConfig,
+  PathOperand,
   SelectionState,
   SpecialPieceType,
   Tile,
   TileColorId,
+  TileOperator,
 } from './types';
 
 export type BoardGrid = (Tile | null)[][];
 
 export type Difficulty = 'easy' | 'medium' | 'hard';
+
+/** Default addition-only operator config for helpers & pure puzzles. */
+export const ADD_ONLY_OPERATORS: OperatorConfig = { allowed: ['+'], nonAddRatio: 0 };
 
 /** Visual drop animation record emitted for each falling or newly spawned tile. */
 export interface TileMoveAnimationMeta {
@@ -65,7 +73,8 @@ export interface MoveResolution {
 export interface ResolveMoveOptions {
   difficulty: Difficulty;
   nextTileId: number;
-  targetSum?: number;
+  rule: NumberTheoryRule;
+  operatorConfig: OperatorConfig;
   noRefill?: boolean;
   goldenCells?: Set<string>;
   spawnIceChance?: number;
@@ -77,6 +86,7 @@ export interface ResolveMoveOptions {
 export interface CollectKeysOptions {
   difficulty: Difficulty;
   nextTileId: number;
+  operatorConfig?: OperatorConfig;
   noRefill?: boolean;
   rng?: () => number;
 }
@@ -100,39 +110,147 @@ const KEY_COLLECT_BONUS = 40;
 const MAX_ENDLESS_ICE = 4;
 const MAX_ACTIVE_COUNTDOWNS = 2;
 
-const ENDLESS_TARGETS: readonly number[] = [9, 10, 11, 12, 13, 14, 15];
+const ENDLESS_TARGETS: readonly number[] = [7, 8, 9, 10, 11, 12, 13, 14, 15];
 
-/** Weighted digit tables for 1..6 tuned so harder modes reduce `5` and encourage 3–5 tile paths. */
+/** Weighted digit tables for 1..6. */
 const DIGIT_WEIGHTS: Readonly<Record<Difficulty, readonly number[]>> = {
   // Digits:  1,  2,  3,  4,  5,  6
   easy: [14, 16, 17, 18, 16, 19],
-  medium: [17, 18, 18, 17, 11, 19],
-  hard: [19, 19, 19, 16, 8, 19],
+  medium: [15, 17, 18, 18, 14, 18],
+  hard: [16, 17, 18, 17, 13, 19],
 };
 
-/** Exact-10 digit combinations using only digits 1..6, grouped by chunk length (2..4). */
-const EXACT_TEN_CHUNKS: Readonly<Record<2 | 3 | 4, readonly (readonly Digit[])[]>> = {
-  2: [
-    [4, 6],
-    [5, 5],
-  ],
-  3: [
-    [1, 3, 6],
-    [1, 4, 5],
-    [2, 2, 6],
-    [2, 3, 5],
-    [2, 4, 4],
-    [3, 3, 4],
-  ],
-  4: [
-    [1, 1, 2, 6],
-    [1, 1, 3, 5],
-    [1, 1, 4, 4],
-    [1, 2, 2, 5],
-    [1, 2, 3, 4],
-    [2, 2, 2, 4],
-    [2, 2, 3, 3],
-  ],
+/** Non-addition operator weights when all three (`-`, `*`, `/`) are allowed. */
+const NON_ADD_WEIGHTS: Readonly<Record<Exclude<TileOperator, '+'>, number>> = {
+  '-': 45,
+  '*': 35,
+  '/': 20,
+};
+
+/** Exact chunk tables grouped by length (2..4) for solvable no-refill Clear-the-Board puzzles. */
+const CHUNKS_BY_SUM: Readonly<Record<number, Readonly<Record<2 | 3 | 4, readonly (readonly Digit[])[]>>>> = {
+  7: {
+    2: [
+      [1, 6],
+      [2, 5],
+      [3, 4],
+    ],
+    3: [
+      [1, 1, 5],
+      [1, 2, 4],
+      [1, 3, 3],
+      [2, 2, 3],
+    ],
+    4: [
+      [1, 1, 1, 4],
+      [1, 1, 2, 3],
+      [1, 2, 2, 2],
+    ],
+  },
+  8: {
+    2: [
+      [2, 6],
+      [3, 5],
+      [4, 4],
+    ],
+    3: [
+      [1, 1, 6],
+      [1, 2, 5],
+      [1, 3, 4],
+      [2, 2, 4],
+      [2, 3, 3],
+    ],
+    4: [
+      [1, 1, 1, 5],
+      [1, 1, 2, 4],
+      [1, 1, 3, 3],
+      [1, 2, 2, 3],
+      [2, 2, 2, 2],
+    ],
+  },
+  9: {
+    2: [
+      [3, 6],
+      [4, 5],
+    ],
+    3: [
+      [1, 2, 6],
+      [1, 3, 5],
+      [1, 4, 4],
+      [2, 2, 5],
+      [2, 3, 4],
+      [3, 3, 3],
+    ],
+    4: [
+      [1, 1, 1, 6],
+      [1, 1, 2, 5],
+      [1, 1, 3, 4],
+      [1, 2, 2, 4],
+      [1, 2, 3, 3],
+      [2, 2, 2, 3],
+    ],
+  },
+  10: {
+    2: [
+      [4, 6],
+      [5, 5],
+    ],
+    3: [
+      [1, 3, 6],
+      [1, 4, 5],
+      [2, 2, 6],
+      [2, 3, 5],
+      [2, 4, 4],
+      [3, 3, 4],
+    ],
+    4: [
+      [1, 1, 2, 6],
+      [1, 1, 3, 5],
+      [1, 1, 4, 4],
+      [1, 2, 2, 5],
+      [1, 2, 3, 4],
+      [2, 2, 2, 4],
+      [2, 2, 3, 3],
+    ],
+  },
+  11: {
+    2: [[5, 6]],
+    3: [
+      [1, 4, 6],
+      [1, 5, 5],
+      [2, 3, 6],
+      [2, 4, 5],
+      [3, 3, 5],
+      [3, 4, 4],
+    ],
+    4: [
+      [1, 1, 3, 6],
+      [1, 1, 4, 5],
+      [1, 2, 2, 6],
+      [1, 2, 3, 5],
+      [1, 2, 4, 4],
+      [2, 2, 2, 5],
+      [2, 2, 3, 4],
+    ],
+  },
+  13: {
+    2: [[6, 6]], // unused placeholder (only used for length 3..4)
+    3: [
+      [1, 6, 6],
+      [2, 5, 6],
+      [3, 4, 6],
+      [3, 5, 5],
+      [4, 4, 5],
+    ],
+    4: [
+      [1, 2, 4, 6],
+      [1, 3, 3, 6],
+      [1, 3, 4, 5],
+      [2, 2, 3, 6],
+      [2, 3, 3, 5],
+      [2, 3, 4, 4],
+    ],
+  },
 };
 
 export function posKey(col: number, row: number): string {
@@ -175,6 +293,47 @@ export function pickSmartDigit(difficulty: Difficulty, rng: () => number = Math.
   return 3;
 }
 
+/**
+ * Pick a tile operator respecting `nonAddRatio` (0..0.30).
+ * Smart constraints:
+ * - Never puts `*` on `1`
+ * - Never puts `/` on `1, 5, 6` (only `2, 3, 4` so exact divisions happen frequently)
+ */
+export function pickTileOperator(
+  digit: Digit,
+  operatorConfig: OperatorConfig,
+  rng: () => number = Math.random,
+): TileOperator {
+  if (operatorConfig.nonAddRatio <= 0 || rng() >= operatorConfig.nonAddRatio) {
+    return '+';
+  }
+
+  const eligible = operatorConfig.allowed.filter((op): op is Exclude<TileOperator, '+'> => {
+    if (op === '+') return false;
+    if (op === '*' && digit === 1) return false;
+    if (op === '/' && (digit === 1 || digit >= 5)) return false;
+    return true;
+  });
+
+  if (eligible.length === 0) {
+    return '+';
+  }
+
+  let totalWeight = 0;
+  for (const op of eligible) {
+    totalWeight += NON_ADD_WEIGHTS[op];
+  }
+  let roll = rng() * totalWeight;
+  for (const op of eligible) {
+    roll -= NON_ADD_WEIGHTS[op];
+    if (roll <= 0) {
+      return op;
+    }
+  }
+
+  return eligible[0] ?? '+';
+}
+
 /** Safely fetch a tile at `pos`. */
 export function getTile(grid: BoardGrid, pos: GridPos): Tile | null {
   if (!isInBounds(grid, pos.col, pos.row)) {
@@ -196,13 +355,14 @@ export function setTile(grid: BoardGrid, pos: GridPos, tile: Tile | null): void 
   }
 }
 
-/** Create a numbered tile with consistent 1:1 color mapping. */
+/** Create a numbered tile with consistent 1:1 color mapping and optional operator badge. */
 export function createNumberTile(
   id: number,
   col: number,
   row: number,
   value: Digit,
   options?: {
+    operator?: TileOperator;
     obstacle?: 'ice';
     special?: SpecialPieceType;
     lineOrientation?: LineOrientation;
@@ -213,6 +373,7 @@ export function createNumberTile(
     id,
     value,
     colorId: DIGIT_PALETTE[value],
+    operator: options?.operator ?? '+',
     col,
     row,
   };
@@ -237,6 +398,7 @@ export function createStoneTile(id: number, col: number, row: number): Tile {
     id,
     value: null,
     colorId: null,
+    operator: '+',
     col,
     row,
     obstacle: 'stone',
@@ -249,6 +411,7 @@ export function createKeyTile(id: number, col: number, row: number): Tile {
     id,
     value: null,
     colorId: null,
+    operator: '+',
     col,
     row,
     obstacle: 'key',
@@ -285,23 +448,27 @@ export function countRemainingNumberTiles(grid: BoardGrid): number {
 }
 
 /**
- * Bounded orthogonal DFS checking whether at least one valid move (length 2..5, sum % targetSum === 0)
- * exists on the board.
+ * Count distinct valid orthogonal paths (length 2..4) satisfying `rule`, stopping early at `maxToCount`.
+ * Uses incremental sequential evaluation and prunes invalid non-integer divisions immediately.
  */
-export function hasValidMove(grid: BoardGrid, targetSum = 10): boolean {
-  if (targetSum <= 0) return false;
-
+export function countValidMoves(
+  grid: BoardGrid,
+  rule: NumberTheoryRule,
+  maxToCount = 3,
+): number {
   const height = grid.length;
   const width = grid[0]?.length ?? 0;
   const visited = new Set<string>();
+  let found = 0;
 
-  function dfs(col: number, row: number, depth: number, sum: number): boolean {
-    if (depth >= 2 && sum > 0 && sum % targetSum === 0) {
-      return true;
+  function dfs(col: number, row: number, depth: number, acc: number): void {
+    if (found >= maxToCount) return;
+
+    if (depth >= 2 && matchesRule(acc, rule)) {
+      found++;
+      if (found >= maxToCount) return;
     }
-    if (depth >= 5) {
-      return false;
-    }
+    if (depth >= 4) return;
 
     for (const dir of ORTHOGONAL_DIRS) {
       const nc = col + dir.col;
@@ -314,14 +481,15 @@ export function hasValidMove(grid: BoardGrid, targetSum = 10): boolean {
       const nextTile = grid[nr]?.[nc] ?? null;
       if (!isSelectableTile(nextTile)) continue;
 
-      visited.add(key);
-      if (dfs(nc, nr, depth + 1, sum + nextTile.value)) {
-        return true;
-      }
-      visited.delete(key);
-    }
+      const step = applyOperator(acc, nextTile.operator, nextTile.value);
+      if (!step.validExpression) continue;
 
-    return false;
+      visited.add(key);
+      dfs(nc, nr, depth + 1, step.result);
+      visited.delete(key);
+
+      if (found >= maxToCount) return;
+    }
   }
 
   for (let row = 0; row < height; row++) {
@@ -329,21 +497,99 @@ export function hasValidMove(grid: BoardGrid, targetSum = 10): boolean {
       const tile = grid[row]?.[col] ?? null;
       if (!isSelectableTile(tile)) continue;
 
-      const key = posKey(col, row);
       visited.clear();
-      visited.add(key);
-      if (dfs(col, row, 1, tile.value)) {
-        return true;
+      visited.add(posKey(col, row));
+      dfs(col, row, 1, tile.value);
+      if (found >= maxToCount) return found;
+    }
+  }
+
+  return found;
+}
+
+/** Return true if at least one valid move satisfying `rule` exists on the board. */
+export function hasValidMove(grid: BoardGrid, rule: NumberTheoryRule): boolean {
+  return countValidMoves(grid, rule, 1) > 0;
+}
+
+/** Return a concrete additive digit pair or triple (using 1..6) matching `rule`. */
+function getFallbackChainForRule(rule: NumberTheoryRule): readonly Digit[] {
+  switch (rule.kind) {
+    case 'multiples': {
+      const target = rule.base;
+      if (target <= 12) {
+        const a = Math.min(6, Math.max(1, Math.floor(target / 2))) as Digit;
+        const b = (target - a) as Digit;
+        if (b >= 1 && b <= 6) return [a, b];
+      }
+      return [5, 5, 5]; // fallback for unusual base
+    }
+    case 'fibonacci':
+      return [3, 5]; // 8
+    case 'squares':
+      return [4, 5]; // 9
+    case 'primes':
+      return [5, 6]; // 11
+  }
+}
+
+/** Deterministically inject up to `desiredSolutions` disjoint valid `+` chains matching `rule`. */
+function injectValidMovesForRule(
+  grid: BoardGrid,
+  rule: NumberTheoryRule,
+  desiredSolutions: number,
+): boolean {
+  const height = grid.length;
+  const width = grid[0]?.length ?? 0;
+  const chain = getFallbackChainForRule(rule);
+  const used = new Set<string>();
+  let injected = 0;
+
+  for (let r = 0; r < height && injected < desiredSolutions; r++) {
+    for (let c = 0; c < width && injected < desiredSolutions; c++) {
+      const start = getTile(grid, { col: c, row: r });
+      if (!isSelectableTile(start) || used.has(posKey(c, r))) continue;
+
+      // Try placing chain horizontally or vertically.
+      for (const dir of ORTHOGONAL_DIRS) {
+        const positions: GridPos[] = [];
+        let ok = true;
+        for (let i = 0; i < chain.length; i++) {
+          const nc = c + dir.col * i;
+          const nr = r + dir.row * i;
+          const t = getTile(grid, { col: nc, row: nr });
+          if (!isSelectableTile(t) || used.has(posKey(nc, nr))) {
+            ok = false;
+            break;
+          }
+          positions.push({ col: nc, row: nr });
+        }
+        if (!ok) continue;
+
+        for (let i = 0; i < positions.length; i++) {
+          const p = positions[i];
+          const digit = chain[i];
+          if (!p || digit === undefined) continue;
+          const tile = getTile(grid, p);
+          if (tile && isSelectableTile(tile)) {
+            tile.value = digit;
+            tile.colorId = DIGIT_PALETTE[digit];
+            tile.operator = '+';
+            used.add(posKey(p.col, p.row));
+          }
+        }
+        injected++;
+        break;
       }
     }
   }
 
-  return false;
+  return injected > 0;
 }
 
 /**
- * Pick an achievable Endless target from `[9, 10, 11, 12, 13, 14, 15]`,
- * preferring one different from `excludeTarget`.
+ * Pick an achievable Endless target base from `[7..15]`,
+ * preferring one different from `excludeTarget` with at least 2 valid moves.
  */
 export function pickEndlessTarget(
   grid: BoardGrid,
@@ -351,7 +597,6 @@ export function pickEndlessTarget(
   rng: () => number = Math.random,
 ): number {
   const candidates = [...ENDLESS_TARGETS];
-  // Fisher-Yates shuffle candidates.
   for (let i = candidates.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     const a = candidates[i];
@@ -364,28 +609,32 @@ export function pickEndlessTarget(
 
   const preferred = candidates.filter((t) => t !== excludeTarget);
   for (const target of preferred) {
-    if (hasValidMove(grid, target)) {
+    if (countValidMoves(grid, { kind: 'multiples', base: target }, 2) >= 2) {
       return target;
     }
   }
-
+  for (const target of preferred) {
+    if (hasValidMove(grid, { kind: 'multiples', base: target })) {
+      return target;
+    }
+  }
   for (const target of candidates) {
-    if (hasValidMove(grid, target)) {
+    if (hasValidMove(grid, { kind: 'multiples', base: target })) {
       return target;
     }
   }
-
   return 10;
 }
 
 /**
- * Reshuffle digits of all selectable tiles until a valid move exists for `targetSum`.
- * Falls back to placing a valid 2- or 3-tile chain summing to `targetSum`.
+ * Reshuffle selectable tiles' `(value, operator)` pairs until at least `minSolutions` valid moves exist.
+ * Falls back to theorem-aware chain injection if random shuffles fall short.
  */
 export function shuffleBoard(
   grid: BoardGrid,
+  rule: NumberTheoryRule,
   rng: () => number = Math.random,
-  targetSum = 10,
+  minSolutions = 2,
 ): boolean {
   const selectable: Array<Tile & { value: Digit; colorId: TileColorId }> = [];
   for (const row of grid) {
@@ -400,77 +649,44 @@ export function shuffleBoard(
     return false;
   }
 
-  for (let attempt = 0; attempt < 25; attempt++) {
-    const values = selectable.map((t) => t.value);
-    for (let i = values.length - 1; i > 0; i--) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const payload = selectable.map((t) => ({ value: t.value, operator: t.operator }));
+    for (let i = payload.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
-      const tmp = values[i];
-      const swapVal = values[j];
+      const tmp = payload[i];
+      const swapVal = payload[j];
       if (tmp !== undefined && swapVal !== undefined) {
-        values[i] = swapVal;
-        values[j] = tmp;
+        payload[i] = swapVal;
+        payload[j] = tmp;
       }
     }
 
     for (let i = 0; i < selectable.length; i++) {
       const tile = selectable[i];
-      const val = values[i];
-      if (tile && val !== undefined) {
-        tile.value = val;
-        tile.colorId = DIGIT_PALETTE[val];
+      const entry = payload[i];
+      if (tile && entry) {
+        tile.value = entry.value;
+        tile.colorId = DIGIT_PALETTE[entry.value];
+        tile.operator = entry.operator;
       }
     }
 
-    if (hasValidMove(grid, targetSum)) {
+    if (countValidMoves(grid, rule, minSolutions) >= minSolutions) {
       return true;
     }
   }
 
-  // Deterministic fallback: force 2 adjacent tiles to sum to 10 (or 3 tiles for larger targetSum).
-  for (const a of selectable) {
-    for (const dir of ORTHOGONAL_DIRS) {
-      const b = getTile(grid, { col: a.col + dir.col, row: a.row + dir.row });
-      if (!isSelectableTile(b)) continue;
-
-      if (targetSum >= 7 && targetSum <= 12) {
-        const halfA = Math.min(6, Math.max(1, Math.floor(targetSum / 2))) as Digit;
-        const halfB = (targetSum - halfA) as Digit;
-        if (halfB >= 1 && halfB <= 6) {
-          a.value = halfA;
-          a.colorId = DIGIT_PALETTE[halfA];
-          b.value = halfB;
-          b.colorId = DIGIT_PALETTE[halfB];
-          return true;
-        }
-      }
-
-      // Larger target (e.g. 13..15): try extending to a 3rd adjacent tile.
-      for (const dir2 of ORTHOGONAL_DIRS) {
-        const c = getTile(grid, { col: b.col + dir2.col, row: b.row + dir2.row });
-        if (!isSelectableTile(c) || posEquals(c, a)) continue;
-        const v1 = Math.min(6, Math.max(1, Math.floor(targetSum / 3))) as Digit;
-        const v2 = Math.min(6, Math.max(1, Math.floor((targetSum - v1) / 2))) as Digit;
-        const v3 = (targetSum - v1 - v2) as Digit;
-        if (v3 >= 1 && v3 <= 6) {
-          a.value = v1;
-          a.colorId = DIGIT_PALETTE[v1];
-          b.value = v2;
-          b.colorId = DIGIT_PALETTE[v2];
-          c.value = v3;
-          c.colorId = DIGIT_PALETTE[v3];
-          return true;
-        }
-      }
-    }
-  }
-
-  return false;
+  return injectValidMovesForRule(grid, rule, minSolutions);
 }
 
-/** Create a new playable grid with optional obstacle and countdown placements. */
+/**
+ * Create a playable board with progressive operators, guaranteeing at least 3 valid moves for `rule`.
+ */
 export function createBoard(
   gridSize: number,
   difficulty: Difficulty,
+  rule: NumberTheoryRule = { kind: 'multiples', base: 10 },
+  operatorConfig: OperatorConfig = ADD_ONLY_OPERATORS,
   obstacles: readonly ObstaclePlacement[] = [],
   rng: () => number = Math.random,
   startingTileId = 1,
@@ -499,9 +715,11 @@ export function createBoard(
         rowTiles.push(createKeyTile(nextTileId++, col, row));
       } else {
         const digit = pickSmartDigit(difficulty, rng);
+        const operator = pickTileOperator(digit, operatorConfig, rng);
         const countdown = countdownMap.get(key);
         rowTiles.push(
           createNumberTile(nextTileId++, col, row, digit, {
+            operator,
             ...(obstacle === 'ice' ? { obstacle: 'ice' as const } : {}),
             ...(countdown !== undefined ? { countdown } : {}),
           }),
@@ -511,21 +729,34 @@ export function createBoard(
     grid.push(rowTiles);
   }
 
-  if (!hasValidMove(grid, 10)) {
-    shuffleBoard(grid, rng, 10);
+  if (countValidMoves(grid, rule, 3) < 3) {
+    shuffleBoard(grid, rule, rng, 3);
   }
 
   return { grid, nextTileId };
 }
 
+function getAllowedChunkSumsForRule(rule: NumberTheoryRule): readonly number[] {
+  switch (rule.kind) {
+    case 'fibonacci':
+      return [8, 13];
+    case 'primes':
+      return [11, 13];
+    case 'squares':
+      return [9];
+    case 'multiples':
+      return CHUNKS_BY_SUM[rule.base] ? [rule.base] : [10];
+  }
+}
+
 /**
- * Deterministically generate a 100% solvable `noRefill` Clear-the-Board puzzle.
- * Walks a serpentine Hamiltonian path and partitions all `gridSize^2` cells into
- * exact-10 chunks of lengths `2..4` using digits `1..6`.
+ * Deterministically generate a 100% solvable `noRefill` Clear-the-Board puzzle for any theorem rule.
+ * Walks a serpentine Hamiltonian path and partitions every cell into exact additive chunks (`2..4` tiles).
  */
 export function createSolvableClearBoard(
   gridSize: number,
   seed: number,
+  rule: NumberTheoryRule = { kind: 'multiples', base: 10 },
   icePositions: readonly GridPos[] = [],
   startingTileId = 1,
 ): { grid: BoardGrid; nextTileId: number } {
@@ -543,6 +774,7 @@ export function createSolvableClearBoard(
     }
   }
 
+  const sums = getAllowedChunkSumsForRule(rule);
   const iceSet = new Set<string>(icePositions.map((p) => posKey(p.col, p.row)));
   const grid: BoardGrid = Array.from({ length: gridSize }, () =>
     Array.from({ length: gridSize }, () => null),
@@ -568,7 +800,11 @@ export function createSolvableClearBoard(
       else chunkLen = 2;
     }
 
-    const combos = EXACT_TEN_CHUNKS[chunkLen];
+    // Choose a target sum compatible with chunkLen (13 only works for lengths 3..4 with digits 1..6).
+    const compatibleSums = sums.filter((s) => !(s === 13 && chunkLen === 2));
+    const chosenSum = compatibleSums[Math.floor(rng() * compatibleSums.length)] ?? compatibleSums[0] ?? 10;
+    const table = CHUNKS_BY_SUM[chosenSum] ?? CHUNKS_BY_SUM[10];
+    const combos = table?.[chunkLen] ?? [[5, 5]];
     const combo = combos[Math.floor(rng() * combos.length)] ?? combos[0];
     const shuffledCombo: Digit[] = combo ? [...combo] : [];
 
@@ -590,7 +826,10 @@ export function createSolvableClearBoard(
       setTile(
         grid,
         pos,
-        createNumberTile(nextTileId++, pos.col, pos.row, digit, isIce ? { obstacle: 'ice' } : undefined),
+        createNumberTile(nextTileId++, pos.col, pos.row, digit, {
+          operator: '+',
+          ...(isIce ? { obstacle: 'ice' as const } : {}),
+        }),
       );
     }
 
@@ -631,6 +870,7 @@ function compactAndRefill(
   options: {
     difficulty: Difficulty;
     nextTileId: number;
+    operatorConfig: OperatorConfig;
     noRefill: boolean;
     spawnIceChance: number;
     spawnCountdownTurns?: number;
@@ -693,7 +933,9 @@ function compactAndRefill(
       }
 
       const digit = pickSmartDigit(options.difficulty, options.rng);
+      const operator = pickTileOperator(digit, options.operatorConfig, options.rng);
       const newTile = createNumberTile(nextTileId++, col, row, digit, {
+        operator,
         ...(shouldSpawnIce ? { obstacle: 'ice' as const } : {}),
         ...(countdown !== undefined ? { countdown } : {}),
       });
@@ -753,6 +995,7 @@ export function collectBottomRowKeys(
     const step = compactAndRefill(grid, {
       difficulty: options.difficulty,
       nextTileId,
+      operatorConfig: options.operatorConfig ?? ADD_ONLY_OPERATORS,
       noRefill: options.noRefill ?? false,
       spawnIceChance: 0,
       rng,
@@ -827,16 +1070,7 @@ function getSpecialTargets(grid: BoardGrid, tile: Tile): GridPos[] {
 }
 
 /**
- * Resolve a player selection against `grid`:
- * 1. Validate path and classify move relative to `targetSum` (default 10).
- * 2. Collect path clears/thaws, Loop Burst clears, BFS special chains, and adjacent stone shatters.
- *    Keys are completely immune to clears/blasts.
- * 3. Snapshot cleared tiles, `colorsClearedDelta`, `clearedGoldenCells`, and `defusedCountdowns`.
- * 4. Spawn any earned special piece allowed by `allowedSpecialPieces`.
- * 5. Compact gravity (+ top refills unless `noRefill`).
- * 6. Collect any keys reaching the bottom row.
- * 7. Tick surviving countdown tiles (expiring any <= 0 into stone with -2 moves penalty).
- * 8. Shuffle on deadlock (normal mode) or set `noValidMovesLeft` (`noRefill` puzzle mode).
+ * Resolve a player selection against `grid` using the active NumberTheoryRule and sequential operators.
  */
 export function resolveMove(
   grid: BoardGrid,
@@ -845,7 +1079,6 @@ export function resolveMove(
 ): { resolution: MoveResolution | null; nextTileId: number } {
   const { path, isLoop, loopAnchor } = selection;
   const rng = options.rng ?? Math.random;
-  const targetSum = options.targetSum ?? 10;
   const noRefill = options.noRefill ?? false;
   let nextTileId = options.nextTileId;
 
@@ -853,7 +1086,7 @@ export function resolveMove(
     return { resolution: null, nextTileId };
   }
 
-  const values: number[] = [];
+  const operands: PathOperand[] = [];
   const pathKeySet = new Set<string>();
   for (const pos of path) {
     const tile = getTile(grid, pos);
@@ -865,10 +1098,10 @@ export function resolveMove(
       return { resolution: null, nextTileId };
     }
     pathKeySet.add(key);
-    values.push(tile.value);
+    operands.push({ value: tile.value, operator: tile.operator });
   }
 
-  const classification = classifyMove(values, isLoop, targetSum);
+  const classification = classifyMove(operands, isLoop, options.rule);
   if (!classification.valid) {
     return { resolution: null, nextTileId };
   }
@@ -1099,6 +1332,7 @@ export function resolveMove(
             : pickSmartDigit(options.difficulty, rng);
 
         const created = createNumberTile(nextTileId++, lastPos.col, lastPos.row, digit, {
+          operator: '+',
           special: classification.spawnSpecial,
           ...(lineOrientation ? { lineOrientation } : {}),
         });
@@ -1117,6 +1351,7 @@ export function resolveMove(
   const firstCompact = compactAndRefill(grid, {
     difficulty: options.difficulty,
     nextTileId,
+    operatorConfig: options.operatorConfig,
     noRefill,
     spawnIceChance: options.spawnIceChance ?? 0,
     ...(options.spawnCountdownTurns !== undefined
@@ -1131,6 +1366,7 @@ export function resolveMove(
   const keyResult = collectBottomRowKeys(grid, {
     difficulty: options.difficulty,
     nextTileId,
+    operatorConfig: options.operatorConfig,
     noRefill,
     rng,
   });
@@ -1148,6 +1384,7 @@ export function resolveMove(
       if (tile.countdown <= 0) {
         tile.value = null;
         tile.colorId = null;
+        tile.operator = '+';
         tile.obstacle = 'stone';
         delete tile.countdown;
         delete tile.special;
@@ -1170,9 +1407,9 @@ export function resolveMove(
   let didShuffle = false;
   let noValidMovesLeft = false;
   if (noRefill) {
-    noValidMovesLeft = countRemainingNumberTiles(grid) > 0 && !hasValidMove(grid, targetSum);
-  } else if (!hasValidMove(grid, targetSum)) {
-    didShuffle = shuffleBoard(grid, rng, targetSum);
+    noValidMovesLeft = countRemainingNumberTiles(grid) > 0 && !hasValidMove(grid, options.rule);
+  } else if (!hasValidMove(grid, options.rule)) {
+    didShuffle = shuffleBoard(grid, options.rule, rng, 2);
   }
 
   return {

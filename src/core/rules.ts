@@ -1,9 +1,12 @@
+import { evaluateOperands, matchesRule } from './theorems';
 import type {
   GridPos,
   LevelConfig,
   LevelObjective,
   MoveClassification,
   MoveTier,
+  NumberTheoryRule,
+  PathOperand,
   PlayerProgress,
   SelectionState,
   SpecialPieceType,
@@ -139,42 +142,29 @@ export function stepSelection(
   return { next: selection, action: 'noop' };
 }
 
-/** Sum the numeric values of the selected tiles. */
-export function calculateSelectionSum(values: readonly number[]): number {
-  let total = 0;
-  for (const value of values) {
-    total += value;
-  }
-  return total;
-}
-
-/** A move is valid when at least 2 tiles are selected and their sum is a positive multiple of `targetSum`. */
-export function isValidMove(values: readonly number[], targetSum = 10): boolean {
-  if (values.length < 2 || targetSum <= 0) {
+/** Return true if a sequence of operands evaluates cleanly and satisfies `rule`. */
+export function isValidMove(operands: readonly PathOperand[], rule: NumberTheoryRule): boolean {
+  if (operands.length < 2) {
     return false;
   }
-  const sum = calculateSelectionSum(values);
-  return sum > 0 && sum % targetSum === 0;
+  const { validExpression, result } = evaluateOperands(operands);
+  return validExpression && matchesRule(result, rule);
 }
 
 /**
- * Classify a selection according to the dynamic Escalator relative to `targetSum` (default 10):
- * - Closed loop (`sum % targetSum === 0`): `loop_burst` (3.0×, clears matching digit, +2 swap progress, +2 Endless move bonus)
- * - `sum >= targetSum * 3`: `overdrive` (3.0×, spawns `bomb`, +2 swap progress, +2 Endless move bonus)
- * - `sum >= targetSum * 2`: `double_ten` (2.0×, spawns `line_clear`, +2 swap progress, +1 Endless move bonus)
- * - `sum === targetSum` (3+ tiles): `precision` (1.5×, +1 swap progress, +0 Endless move bonus)
- * - `sum === targetSum` (2 tiles): `pair` (1.0×, +0 swap progress, +0 Endless move bonus)
+ * Unified Escalator across all 4 Number Theory theorems.
  */
 export function classifyMove(
-  values: readonly number[],
+  operands: readonly PathOperand[],
   isLoop: boolean,
-  targetSum = 10,
+  rule: NumberTheoryRule,
 ): MoveClassification {
-  const sum = calculateSelectionSum(values);
-  if (values.length < 2 || targetSum <= 0 || sum <= 0 || sum % targetSum !== 0) {
+  const { validExpression, result } = evaluateOperands(operands);
+  if (operands.length < 2 || !validExpression || !matchesRule(result, rule)) {
     return {
       valid: false,
-      sum,
+      validExpression,
+      sum: result,
       tier: null,
       multiplier: 0,
       score: 0,
@@ -183,47 +173,71 @@ export function classifyMove(
     };
   }
 
-  let tier: MoveTier;
-  let multiplier: number;
+  let tier: MoveTier = 'pair';
+  let multiplier = 1.0;
   let spawnSpecial: SpecialPieceType | undefined;
-  let swapChargeGain: number;
-  let endlessMoveBonus: number;
+  let swapChargeGain = 0;
+  let endlessMoveBonus = 0;
 
   if (isLoop) {
     tier = 'loop_burst';
     multiplier = 3.0;
     swapChargeGain = 2;
     endlessMoveBonus = 2;
-  } else if (sum >= targetSum * 3) {
-    tier = 'overdrive';
-    multiplier = 3.0;
-    spawnSpecial = 'bomb';
-    swapChargeGain = 2;
-    endlessMoveBonus = 2;
-  } else if (sum >= targetSum * 2) {
-    tier = 'double_ten';
-    multiplier = 2.0;
-    spawnSpecial = 'line_clear';
-    swapChargeGain = 2;
-    endlessMoveBonus = 1;
-  } else if (values.length >= 3) {
-    tier = 'precision';
-    multiplier = 1.5;
-    swapChargeGain = 1;
-    endlessMoveBonus = 0;
   } else {
-    tier = 'pair';
-    multiplier = 1.0;
-    swapChargeGain = 0;
-    endlessMoveBonus = 0;
+    let isOverdrive = false;
+    let isDouble = false;
+    let isPrecision = operands.length >= 3;
+
+    switch (rule.kind) {
+      case 'multiples':
+        isOverdrive = result >= rule.base * 3;
+        isDouble = result >= rule.base * 2;
+        break;
+      case 'fibonacci':
+        isOverdrive = result >= 34;
+        isDouble = result >= 21;
+        isPrecision = isPrecision || result >= 13;
+        break;
+      case 'squares':
+        isOverdrive = result >= 36;
+        isDouble = result >= 25;
+        isPrecision = isPrecision || result >= 16;
+        break;
+      case 'primes':
+        isOverdrive = result >= 29;
+        isDouble = result >= 17;
+        isPrecision = isPrecision || result >= 13;
+        break;
+    }
+
+    if (isOverdrive) {
+      tier = 'overdrive';
+      multiplier = 3.0;
+      spawnSpecial = 'bomb';
+      swapChargeGain = 2;
+      endlessMoveBonus = 2;
+    } else if (isDouble) {
+      tier = 'double_ten';
+      multiplier = 2.0;
+      spawnSpecial = 'line_clear';
+      swapChargeGain = 2;
+      endlessMoveBonus = 1;
+    } else if (isPrecision) {
+      tier = 'precision';
+      multiplier = 1.5;
+      swapChargeGain = 1;
+      endlessMoveBonus = 0;
+    }
   }
 
   return {
     valid: true,
-    sum,
+    validExpression: true,
+    sum: result,
     tier,
     multiplier,
-    score: Math.round(sum * multiplier),
+    score: Math.round(result * multiplier),
     ...(spawnSpecial ? { spawnSpecial } : {}),
     swapChargeGain,
     endlessMoveBonus,
@@ -267,7 +281,6 @@ export function isObjectiveComplete(
 
 /**
  * Compute updated player progress after completing a Journey level (pure & immutable).
- * Uses `?? 0` instead of the legacy GML `|| 0` boolean trap so `totalStars` stays accurate.
  */
 export function applyLevelCompletion(
   progress: PlayerProgress,
