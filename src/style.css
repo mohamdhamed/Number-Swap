@@ -279,6 +279,7 @@ canvas {
 .level-name-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -297,6 +298,8 @@ canvas {
   border: 1px solid rgba(34, 211, 238, 0.4);
   background: rgba(34, 211, 238, 0.14);
   color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .level-tag--GOLDEN {
@@ -705,7 +708,7 @@ canvas {
 
 .modal-title {
   margin: 0;
-  font-size: 1.55rem;
+  font-size: 1.42rem;
   font-weight: 900;
 }
 
@@ -820,6 +823,8 @@ canvas {
   background: rgba(148, 163, 184, 0.12);
   color: #e2e8f0;
   letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .theorem-strip {
@@ -831,7 +836,7 @@ canvas {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 6px 10px;
-  font-size: 0.78rem;
+  font-size: 0.74rem;
   font-weight: 800;
   color: #e2e8f0;
 }
@@ -842,6 +847,18 @@ canvas {
   text-overflow: ellipsis;
   white-space: nowrap;
   letter-spacing: 0.03em;
+}
+
+.theorem-strip__ops {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #f8fafc;
 }
 
 .info-btn {

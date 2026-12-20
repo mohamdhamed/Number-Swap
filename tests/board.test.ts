@@ -119,6 +119,95 @@ describe('V3 board generation & sufficient solution guarantees', () => {
     expect(target).toBeLessThanOrEqual(15);
     expect(hasValidMove(grid, { kind: 'multiples', base: target })).toBe(true);
   });
+
+  it('recovers from deadlock for multiples(13) and multiples(14) via exact fallback chains', () => {
+    for (const base of [13, 14]) {
+      const grid = makeGrid([
+        [1, 1, 1],
+        [1, 1, 1],
+        [1, 1, 1],
+      ]);
+      const rule: NumberTheoryRule = { kind: 'multiples', base };
+      expect(hasValidMove(grid, rule)).toBe(false);
+      expect(shuffleBoard(grid, rule, createSeededRng(base * 17), 2)).toBe(true);
+      expect(hasValidMove(grid, rule)).toBe(true);
+    }
+  });
+
+  it('counts a reversed 2-tile pair as 1 distinct valid move in countValidMoves', () => {
+    const grid = makeGrid([
+      [3, 4],
+      [1, 1],
+    ]);
+    expect(countValidMoves(grid, { kind: 'multiples', base: 7 }, 5)).toBe(1);
+  });
+
+  it('keeps initial createBoard non-add operator density within 20%-30% with full operator coverage', () => {
+    const rng = createSeededRng(2026);
+    const cfg: OperatorConfig = { allowed: ['+', '-', '*', '/'], nonAddRatio: 0.25 };
+    const { grid } = createBoard(6, 'medium', { kind: 'primes', minVal: 11 }, cfg, [], rng);
+    const seen = new Set<string>();
+    let nonAddCount = 0;
+    let total = 0;
+
+    for (const row of grid) {
+      for (const tile of row) {
+        if (!tile || tile.value === null) continue;
+        total++;
+        if (tile.operator !== '+') {
+          nonAddCount++;
+          seen.add(tile.operator);
+        }
+      }
+    }
+
+    expect(total).toBe(36);
+    expect(nonAddCount).toBeGreaterThanOrEqual(7);
+    expect(nonAddCount).toBeLessThanOrEqual(11);
+    expect(seen.has('-')).toBe(true);
+    expect(seen.has('*')).toBe(true);
+    expect(seen.has('/')).toBe(true);
+  });
+
+  it('does not spawn replacement special tiles on noRefill boards', () => {
+    const grid = makeGrid([
+      [6, 6, 5],
+      [1, 1, 1],
+    ]);
+    const t2 = getTile(grid, { col: 1, row: 0 });
+    const t3 = getTile(grid, { col: 2, row: 0 });
+    if (t2) t2.operator = '+';
+    if (t3) t3.operator = '+';
+
+    // Remove row 1 so only the 3-tile prime 17 path exists.
+    setTile(grid, { col: 0, row: 1 }, null);
+    setTile(grid, { col: 1, row: 1 }, null);
+    setTile(grid, { col: 2, row: 1 }, null);
+
+    const { resolution } = resolveMove(
+      grid,
+      {
+        path: [
+          { col: 0, row: 0 },
+          { col: 1, row: 0 },
+          { col: 2, row: 0 },
+        ],
+        isLoop: false,
+      },
+      {
+        difficulty: 'easy',
+        nextTileId: 100,
+        rule: { kind: 'primes', minVal: 11 },
+        operatorConfig: ADD_ONLY_OPERATORS,
+        noRefill: true,
+      },
+    );
+
+    expect(resolution).not.toBeNull();
+    expect(resolution?.classification.sum).toBe(17);
+    expect(resolution?.spawnedSpecial).toBeUndefined();
+    expect(countRemainingNumberTiles(grid)).toBe(0);
+  });
 });
 
 describe('operators in resolveMove', () => {

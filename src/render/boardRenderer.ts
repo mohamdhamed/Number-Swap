@@ -1090,11 +1090,12 @@ export class BoardRenderer {
 
     // Bold high-contrast digit.
     if (tile.value !== null) {
+      const hasOp = tile.operator !== '+';
       ctx.font = `800 ${Math.round(size * 0.46)}px system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = tile.obstacle === 'ice' ? '#082f49' : style.text;
-      ctx.fillText(String(tile.value), 0, 1);
+      ctx.fillText(String(tile.value), hasOp ? 2 : 0, hasOp ? 2.5 : 1);
     }
 
     // Operator badge in top-left corner (`+` is default clean tile with no badge).
@@ -1113,19 +1114,20 @@ export class BoardRenderer {
         border = '#67e8f9';
       }
 
-      const ox = -half + 10;
-      const oy = -half + 10;
+      const r = Math.max(7.5, Math.min(8.8, size * 0.155));
+      const ox = -half + r + 1.5;
+      const oy = -half + r + 1.5;
       ctx.save();
       ctx.translate(ox, oy);
       ctx.globalAlpha = isStartTile ? 0.35 : 0.96;
       ctx.beginPath();
-      ctx.arc(0, 0, 9.2, 0, Math.PI * 2);
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
       ctx.fillStyle = bg;
       ctx.fill();
       ctx.strokeStyle = border;
       ctx.lineWidth = 1.6;
       ctx.stroke();
-      ctx.font = `900 12.5px system-ui, -apple-system, sans-serif`;
+      ctx.font = `900 ${Math.round(r * 1.38)}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = '#ffffff';

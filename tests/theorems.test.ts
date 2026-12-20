@@ -116,6 +116,8 @@ describe('sequential operators & equation formatting', () => {
   });
 
   it('formats equations cleanly and compacts long expressions', () => {
+    expect(formatEquation([{ value: 6, operator: '+' }])).toBe('6');
+
     expect(
       formatEquation([
         { value: 4, operator: '*' },

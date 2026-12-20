@@ -294,20 +294,16 @@ export function pickSmartDigit(difficulty: Difficulty, rng: () => number = Math.
 }
 
 /**
- * Pick a tile operator respecting `nonAddRatio` (0..0.30).
+ * Pick a weighted non-addition operator eligible for `digit`, or `'+'` if none are eligible.
  * Smart constraints:
  * - Never puts `*` on `1`
  * - Never puts `/` on `1, 5, 6` (only `2, 3, 4` so exact divisions happen frequently)
  */
-export function pickTileOperator(
+function pickWeightedNonAddOperator(
   digit: Digit,
   operatorConfig: OperatorConfig,
   rng: () => number = Math.random,
 ): TileOperator {
-  if (operatorConfig.nonAddRatio <= 0 || rng() >= operatorConfig.nonAddRatio) {
-    return '+';
-  }
-
   const eligible = operatorConfig.allowed.filter((op): op is Exclude<TileOperator, '+'> => {
     if (op === '+') return false;
     if (op === '*' && digit === 1) return false;
@@ -332,6 +328,21 @@ export function pickTileOperator(
   }
 
   return eligible[0] ?? '+';
+}
+
+/**
+ * Pick a tile operator respecting `nonAddRatio` (0..0.30).
+ */
+export function pickTileOperator(
+  digit: Digit,
+  operatorConfig: OperatorConfig,
+  rng: () => number = Math.random,
+): TileOperator {
+  if (operatorConfig.nonAddRatio <= 0 || rng() >= operatorConfig.nonAddRatio) {
+    return '+';
+  }
+
+  return pickWeightedNonAddOperator(digit, operatorConfig, rng);
 }
 
 /** Safely fetch a tile at `pos`. */
@@ -459,14 +470,20 @@ export function countValidMoves(
   const height = grid.length;
   const width = grid[0]?.length ?? 0;
   const visited = new Set<string>();
+  const foundSets = new Set<string>();
+  const pathKeys: string[] = [];
   let found = 0;
 
   function dfs(col: number, row: number, depth: number, acc: number): void {
     if (found >= maxToCount) return;
 
     if (depth >= 2 && matchesRule(acc, rule)) {
-      found++;
-      if (found >= maxToCount) return;
+      const sig = [...pathKeys].sort().join('|');
+      if (!foundSets.has(sig)) {
+        foundSets.add(sig);
+        found++;
+        if (found >= maxToCount) return;
+      }
     }
     if (depth >= 4) return;
 
@@ -485,7 +502,9 @@ export function countValidMoves(
       if (!step.validExpression) continue;
 
       visited.add(key);
+      pathKeys.push(key);
       dfs(nc, nr, depth + 1, step.result);
+      pathKeys.pop();
       visited.delete(key);
 
       if (found >= maxToCount) return;
@@ -497,8 +516,11 @@ export function countValidMoves(
       const tile = grid[row]?.[col] ?? null;
       if (!isSelectableTile(tile)) continue;
 
+      const startKey = posKey(col, row);
       visited.clear();
-      visited.add(posKey(col, row));
+      visited.add(startKey);
+      pathKeys.length = 0;
+      pathKeys.push(startKey);
       dfs(col, row, 1, tile.value);
       if (found >= maxToCount) return found;
     }
@@ -517,12 +539,23 @@ function getFallbackChainForRule(rule: NumberTheoryRule): readonly Digit[] {
   switch (rule.kind) {
     case 'multiples': {
       const target = rule.base;
+      if (target <= 1) {
+        return [1, 1];
+      }
       if (target <= 12) {
         const a = Math.min(6, Math.max(1, Math.floor(target / 2))) as Digit;
         const b = (target - a) as Digit;
         if (b >= 1 && b <= 6) return [a, b];
       }
-      return [5, 5, 5]; // fallback for unusual base
+      if (target <= 18) {
+        const a = Math.floor(target / 3) as Digit;
+        const b = Math.floor((target - a) / 2) as Digit;
+        const c = (target - a - b) as Digit;
+        if (a >= 1 && a <= 6 && b >= 1 && b <= 6 && c >= 1 && c <= 6) {
+          return [a, b, c];
+        }
+      }
+      return [5, 5, 5]; // fallback for unusual base > 18
     }
     case 'fibonacci':
       return [3, 5]; // 8
@@ -715,11 +748,10 @@ export function createBoard(
         rowTiles.push(createKeyTile(nextTileId++, col, row));
       } else {
         const digit = pickSmartDigit(difficulty, rng);
-        const operator = pickTileOperator(digit, operatorConfig, rng);
         const countdown = countdownMap.get(key);
         rowTiles.push(
           createNumberTile(nextTileId++, col, row, digit, {
-            operator,
+            operator: '+',
             ...(obstacle === 'ice' ? { obstacle: 'ice' as const } : {}),
             ...(countdown !== undefined ? { countdown } : {}),
           }),
@@ -727,6 +759,63 @@ export function createBoard(
       }
     }
     grid.push(rowTiles);
+  }
+
+  if (operatorConfig.nonAddRatio > 0) {
+    const selectable: Array<Tile & { value: Digit; colorId: TileColorId }> = [];
+    for (const row of grid) {
+      for (const tile of row) {
+        if (isSelectableTile(tile)) {
+          selectable.push(tile);
+        }
+      }
+    }
+
+    const targetNonAdd = Math.round(selectable.length * Math.min(0.3, operatorConfig.nonAddRatio));
+    const shuffled = [...selectable];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const a = shuffled[i];
+      const b = shuffled[j];
+      if (a !== undefined && b !== undefined) {
+        shuffled[i] = b;
+        shuffled[j] = a;
+      }
+    }
+
+    const assignedTiles = new Set<Tile>();
+    let assigned = 0;
+
+    // First pass: guarantee at least one tile for each allowed non-addition operator when possible.
+    const allowedNonAdd = operatorConfig.allowed.filter(
+      (op): op is Exclude<TileOperator, '+'> => op !== '+',
+    );
+    for (const op of allowedNonAdd) {
+      if (assigned >= targetNonAdd) break;
+      const candidate = shuffled.find((tile) => {
+        if (assignedTiles.has(tile)) return false;
+        if (op === '*' && tile.value < 2) return false;
+        if (op === '/' && (tile.value < 2 || tile.value > 4)) return false;
+        return true;
+      });
+      if (candidate) {
+        candidate.operator = op;
+        assignedTiles.add(candidate);
+        assigned++;
+      }
+    }
+
+    // Second pass: fill remaining target slots using weighted eligible operators.
+    for (const tile of shuffled) {
+      if (assigned >= targetNonAdd) break;
+      if (assignedTiles.has(tile)) continue;
+      const op = pickWeightedNonAddOperator(tile.value, operatorConfig, rng);
+      if (op !== '+') {
+        tile.operator = op;
+        assignedTiles.add(tile);
+        assigned++;
+      }
+    }
   }
 
   if (countValidMoves(grid, rule, 3) < 3) {
@@ -1303,6 +1392,7 @@ export function resolveMove(
   // 7. Spawn earned special piece at the last position of the drag path.
   let spawnedSpecial: MoveResolution['spawnedSpecial'];
   const specialAllowed =
+    !noRefill &&
     classification.spawnSpecial !== undefined &&
     (!options.allowedSpecialPieces || options.allowedSpecialPieces.includes(classification.spawnSpecial));
   if (classification.spawnSpecial && specialAllowed) {

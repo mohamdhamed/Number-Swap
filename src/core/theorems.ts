@@ -182,6 +182,9 @@ export function formatEquation(operands: readonly PathOperand[]): string {
   if (!first) {
     return '';
   }
+  if (operands.length === 1) {
+    return String(first.value);
+  }
 
   let text = String(first.value);
   for (let i = 1; i < operands.length; i++) {
@@ -214,7 +217,7 @@ export function getRuleMetadata(rule: NumberTheoryRule): RuleMetadata {
         sequencePreview: [String(b), `${b2}⚡`, `${b3}💣`, String(b4)],
         exampleEquation: ex,
         rewardGuide: `${b2} = Line Clear ⚡ · ${b3}+ = Bomb 💣`,
-        hudPill: `MULTIPLES OF ${b}: ${b} · ${b2}⚡ · ${b3}💣`,
+        hudPill: `×${b}: ${b} · ${b2}⚡ · ${b3}💣`,
       };
     }
     case 'fibonacci':
@@ -239,13 +242,13 @@ export function getRuleMetadata(rule: NumberTheoryRule): RuleMetadata {
       };
     case 'primes':
       return {
-        title: 'Prime Numbers (≥ 11)',
+        title: 'Prime Numbers ≥ 11',
         shortLabel: 'PRIME',
         summary: 'A prime has only two divisors: 1 and itself. Use × to climb, then +/− to break composites!',
         sequencePreview: ['11', '13', '17⚡', '19⚡', '23⚡', '29💣'],
         exampleEquation: '4 × 5 − 3 = 17 ⚡',
         rewardGuide: '13 = 1.5× · 17+ = Line Clear ⚡ · 29+ = Bomb 💣',
-        hudPill: 'PRIMES ≥ 11: 11 · 13 · 17⚡ · 29💣',
+        hudPill: 'PRIMES ≥11: 11 · 13 · 17⚡ · 29💣',
       };
   }
 }

@@ -107,6 +107,7 @@ interface GameSession {
   movesBonus: number;
   lostReason: 'moves' | 'stuck';
   lastValidKey: string;
+  lastInvalidDivKey: string;
   tempErrorText: string | null;
 }
 
@@ -332,7 +333,7 @@ function navigate(screen: Screen): void {
   }
 }
 
-function startJourneyLevel(levelId: number): void {
+function startJourneyLevel(levelId: number, showIntro = true): void {
   const level = getLevelById(levelId);
   if (!level) return;
 
@@ -388,12 +389,13 @@ function startJourneyLevel(levelId: number): void {
     swapFirstPick: null,
     status: 'playing',
     paused: false,
-    showTheoremModal: true,
+    showTheoremModal: showIntro,
     isNewBest: false,
     earnedStars: 0,
     movesBonus: 0,
     lostReason: 'moves',
     lastValidKey: '',
+    lastInvalidDivKey: '',
     tempErrorText: null,
   };
 
@@ -401,7 +403,7 @@ function startJourneyLevel(levelId: number): void {
   enterPlayScreen();
 }
 
-function startEndlessMode(theoremId: EndlessTheoremId): void {
+function startEndlessMode(theoremId: EndlessTheoremId, showIntro = true): void {
   const initialRule: NumberTheoryRule =
     theoremId === 'fibonacci'
       ? { kind: 'fibonacci', minVal: 8 }
@@ -449,12 +451,13 @@ function startEndlessMode(theoremId: EndlessTheoremId): void {
     swapFirstPick: null,
     status: 'playing',
     paused: false,
-    showTheoremModal: true,
+    showTheoremModal: showIntro,
     isNewBest: false,
     earnedStars: 0,
     movesBonus: 0,
     lostReason: 'moves',
     lastValidKey: '',
+    lastInvalidDivKey: '',
     tempErrorText: null,
   };
 
@@ -758,11 +761,13 @@ function enterPlayScreen(): void {
   objectiveBarEl = document.createElement('div');
   objectiveBarEl.className = 'objective-bar';
 
-  // Theorem rule pill + info button
+  // Theorem rule pill + operator chip + info button
   theoremStripEl = document.createElement('div');
   theoremStripEl.className = 'theorem-strip';
   const theoremText = document.createElement('span');
   theoremText.className = 'theorem-strip__text';
+  const theoremOps = document.createElement('span');
+  theoremOps.className = 'theorem-strip__ops';
   const infoBtn = document.createElement('button');
   infoBtn.type = 'button';
   infoBtn.className = 'info-btn';
@@ -773,7 +778,7 @@ function enterPlayScreen(): void {
     session.showTheoremModal = true;
     renderModal();
   });
-  theoremStripEl.append(theoremText, infoBtn);
+  theoremStripEl.append(theoremText, theoremOps, infoBtn);
 
   // Endless Target Queue strip (only for target_queue Endless variant)
   targetQueueEl = document.createElement('div');
@@ -927,8 +932,12 @@ function handleDragStep(pos: GridPos, pointerPos: { x: number; y: number }): voi
       const currentEval = evaluateOperands(getSelectionOperands(session));
       const divCheck = applyOperator(currentEval.result, '/', tile.value);
       if (!divCheck.validExpression) {
-        sfx.playInvalid();
-        flashSumBarError(`Cannot divide ${currentEval.result} ÷ ${tile.value}`);
+        const divKey = `${session.selection.path.length}:${pos.col},${pos.row}`;
+        if (session.lastInvalidDivKey !== divKey) {
+          session.lastInvalidDivKey = divKey;
+          sfx.playInvalid();
+          flashSumBarError(`Cannot divide ${currentEval.result} ÷ ${tile.value}`);
+        }
         return;
       }
     }
@@ -939,6 +948,7 @@ function handleDragStep(pos: GridPos, pointerPos: { x: number; y: number }): voi
 
   session.selection = next;
   session.tempErrorText = null;
+  session.lastInvalidDivKey = '';
   const operands = getSelectionOperands(session);
   const info = classifyMove(operands, session.selection.isLoop, getActiveRule(session));
 
@@ -971,6 +981,7 @@ function handleDragEnd(): void {
   const hadSelection = selectionLength > 0;
   current.pointerPos = null;
   current.lastValidKey = '';
+  current.lastInvalidDivKey = '';
 
   if (!hadSelection) return;
 
@@ -1235,9 +1246,9 @@ function restartCurrentSession(): void {
   if (!session) return;
   sfx.playPing();
   if (session.mode === 'journey' && session.level) {
-    startJourneyLevel(session.level.id);
+    startJourneyLevel(session.level.id, false);
   } else {
-    startEndlessMode(session.endlessTheorem);
+    startEndlessMode(session.endlessTheorem, false);
   }
 }
 
@@ -1254,8 +1265,12 @@ function updateHud(): void {
 
   if (theoremStripEl) {
     const textEl = theoremStripEl.querySelector('.theorem-strip__text');
+    const opsEl = theoremStripEl.querySelector('.theorem-strip__ops');
     if (textEl) {
-      textEl.textContent = `${meta.hudPill}  ·  [${formatOperatorsLabel(getActiveOperatorConfig(s))}]`;
+      textEl.textContent = meta.hudPill;
+    }
+    if (opsEl) {
+      opsEl.textContent = formatOperatorsLabel(getActiveOperatorConfig(s));
     }
   }
 
@@ -1423,16 +1438,21 @@ function updateSumBar(): void {
     return;
   }
 
+  const canSpawnSpecial =
+    !(s.level?.noRefill ?? false) &&
+    info.spawnSpecial !== undefined &&
+    (!s.level || s.level.allowedSpecialPieces.includes(info.spawnSpecial));
+
   let badgeText = `${meta.shortLabel} ${info.sum}`;
   if (info.tier === 'loop_burst') {
     sumBarEl.classList.add('sum-bar--loop');
     badgeText = 'LOOP BURST · 3×';
   } else if (info.tier === 'overdrive') {
     sumBarEl.classList.add('sum-bar--gold');
-    badgeText = 'BOMB · 3×';
+    badgeText = canSpawnSpecial ? 'BOMB · 3×' : 'OVERDRIVE · 3×';
   } else if (info.tier === 'double_ten') {
     sumBarEl.classList.add('sum-bar--gold');
-    badgeText = 'LINE CLEAR · 2×';
+    badgeText = canSpawnSpecial ? 'LINE CLEAR · 2×' : 'SURGE · 2×';
   } else if (info.tier === 'precision') {
     sumBarEl.classList.add('sum-bar--ready');
     badgeText = `${meta.shortLabel} ${info.sum} · 1.5×`;
