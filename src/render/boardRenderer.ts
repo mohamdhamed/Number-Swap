@@ -74,6 +74,7 @@ export interface RenderState {
   ribbonGlow: boolean;
   swapMode: boolean;
   swapFirstPick: GridPos | null;
+  goldenCells: ReadonlySet<string>;
   theme: ChapterTheme;
 }
 
@@ -324,10 +325,22 @@ export class BoardRenderer {
 
   /** Spawn particles, shockwaves, beams, popups, hit-stop, and micro-shake for a resolved move. */
   triggerMoveEffects(resolution: MoveResolution): void {
-    const { classification, clearedTiles, detonationWaves, thawedPositions, totalScore } = resolution;
+    const {
+      classification,
+      clearedTiles,
+      detonationWaves,
+      thawedPositions,
+      clearedGoldenCells,
+      collectedKeys,
+      defusedCountdowns,
+      expiredCountdowns,
+      totalScore,
+    } = resolution;
 
     // Hit-stop & shake tuned by tier.
-    if (classification.tier === 'overdrive' || classification.tier === 'loop_burst') {
+    if (expiredCountdowns.length > 0) {
+      this.triggerShake(8, 0.3);
+    } else if (classification.tier === 'overdrive' || classification.tier === 'loop_burst') {
       this.hitStopTimer = 0.035;
       this.triggerShake(7, 0.24);
     } else if (classification.tier === 'double_ten' || detonationWaves.length > 0) {
@@ -352,6 +365,55 @@ export class BoardRenderer {
     for (const pos of thawedPositions) {
       const center = this.gridToCenter(pos.col, pos.row);
       this.spawnBurst(center.x, center.y, '#a5f3fc', 8);
+    }
+
+    // Golden bursts for cleared golden cells and collected keys.
+    for (const pos of clearedGoldenCells) {
+      const center = this.gridToCenter(pos.col, pos.row);
+      this.spawnBurst(center.x, center.y, '#fbbf24', 12);
+    }
+    for (const pos of collectedKeys) {
+      const center = this.gridToCenter(pos.col, pos.row);
+      this.spawnBurst(center.x, center.y, '#fde047', 16);
+      this.popups.push({
+        x: center.x,
+        y: center.y - 12,
+        text: 'KEY!',
+        subtext: '+40',
+        color: '#fde047',
+        life: 0,
+        maxLife: 1.0,
+      });
+    }
+
+    // Defused countdown popups.
+    for (const pos of defusedCountdowns) {
+      const center = this.gridToCenter(pos.col, pos.row);
+      this.spawnBurst(center.x, center.y, '#34d399', 10);
+      this.popups.push({
+        x: center.x,
+        y: center.y - 10,
+        text: 'DEFUSED!',
+        subtext: '+25',
+        color: '#34d399',
+        life: 0,
+        maxLife: 0.9,
+      });
+    }
+
+    // Expired countdown penalty bursts.
+    for (const pos of expiredCountdowns) {
+      const center = this.gridToCenter(pos.col, pos.row);
+      this.spawnBurst(center.x, center.y, '#f43f5e', 14);
+      this.popups.push({
+        x: center.x,
+        y: center.y,
+        text: '-2 MOVES!',
+        subtext: 'STONE LOCKED',
+        color: '#fb7185',
+        life: 0,
+        maxLife: 1.15,
+      });
     }
 
     // Special detonation beams & shockwaves.
@@ -515,9 +577,10 @@ export class BoardRenderer {
       ctx.translate((Math.random() * 2 - 1) * mag, (Math.random() * 2 - 1) * mag);
     }
 
-    this.drawBoardBackground(ctx, state.theme);
+    this.drawBoardBackground(ctx, state.theme, state.goldenCells);
     this.drawElasticRibbon(ctx, state, 'under');
     this.drawTiles(ctx, state);
+    this.drawGoldenCellOverlays(ctx, state.goldenCells);
     this.drawElasticRibbon(ctx, state, 'over');
     this.drawBeams(ctx);
     this.drawShockwaves(ctx);
@@ -618,7 +681,11 @@ export class BoardRenderer {
     }
   }
 
-  private drawBoardBackground(ctx: CanvasRenderingContext2D, theme: ChapterTheme): void {
+  private drawBoardBackground(
+    ctx: CanvasRenderingContext2D,
+    theme: ChapterTheme,
+    goldenCells: ReadonlySet<string>,
+  ): void {
     // Main slate panel.
     drawRoundedRect(ctx, 0, 0, this.cssSize, this.cssSize, 20);
     ctx.fillStyle = '#0f172a';
@@ -642,17 +709,60 @@ export class BoardRenderer {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Recessed empty cell slots.
+    // Recessed empty cell slots (warm amber backing for active golden cells).
     const radius = Math.max(8, this.cellSize * 0.22);
     for (let r = 0; r < this.gridSize; r++) {
       for (let c = 0; c < this.gridSize; c++) {
         const center = this.gridToCenter(c, r);
         const half = this.cellSize / 2;
         drawRoundedRect(ctx, center.x - half, center.y - half, this.cellSize, this.cellSize, radius);
-        ctx.fillStyle = '#131c31';
-        ctx.fill();
+        if (goldenCells.has(`${c},${r}`)) {
+          ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+          ctx.fill();
+        } else {
+          ctx.fillStyle = '#131c31';
+          ctx.fill();
+        }
       }
     }
+  }
+
+  private drawGoldenCellOverlays(ctx: CanvasRenderingContext2D, goldenCells: ReadonlySet<string>): void {
+    if (goldenCells.size === 0) return;
+
+    const pulse = 0.72 + Math.sin(this.elapsed * 4) * 0.28;
+    const radius = Math.max(8, this.cellSize * 0.22);
+    const half = this.cellSize / 2;
+
+    ctx.save();
+    for (const key of goldenCells) {
+      const [colStr, rowStr] = key.split(',');
+      const col = Number(colStr);
+      const row = Number(rowStr);
+      if (Number.isNaN(col) || Number.isNaN(row)) continue;
+
+      const center = this.gridToCenter(col, row);
+      ctx.shadowColor = '#fbbf24';
+      ctx.shadowBlur = 10 * pulse;
+      drawRoundedRect(ctx, center.x - half - 1.5, center.y - half - 1.5, this.cellSize + 3, this.cellSize + 3, radius + 1.5);
+      ctx.strokeStyle = `rgba(251, 191, 36, ${0.72 + pulse * 0.28})`;
+      ctx.lineWidth = 3;
+      ctx.stroke();
+
+      // Tiny gold diamond glint at bottom-left corner so golden cells remain unmistakable.
+      ctx.shadowBlur = 0;
+      const gx = center.x - half + 8;
+      const gy = center.y + half - 8;
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - 4);
+      ctx.lineTo(gx + 4, gy);
+      ctx.lineTo(gx, gy + 4);
+      ctx.lineTo(gx - 4, gy);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
   }
 
   private drawElasticRibbon(
@@ -824,6 +934,63 @@ export class BoardRenderer {
       return;
     }
 
+    if (tile.obstacle === 'key') {
+      // Brushed-gold Key tile with geometric key emblem and subtle drop chevron.
+      drawRoundedRect(ctx, -half, -half, size, size, radius);
+      const keyGrad = ctx.createLinearGradient(0, -half, 0, half);
+      keyGrad.addColorStop(0, '#fde047');
+      keyGrad.addColorStop(0.55, '#f59e0b');
+      keyGrad.addColorStop(1, '#b45309');
+      ctx.fillStyle = keyGrad;
+      ctx.fill();
+      ctx.strokeStyle = '#fef9c3';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      // Key icon (bow + shaft + teeth).
+      ctx.save();
+      ctx.strokeStyle = '#451a03';
+      ctx.fillStyle = '#451a03';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, -size * 0.14, size * 0.16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, size * 0.02);
+      ctx.lineTo(0, size * 0.25);
+      ctx.moveTo(0, size * 0.14);
+      ctx.lineTo(size * 0.1, size * 0.14);
+      ctx.moveTo(0, size * 0.22);
+      ctx.lineTo(size * 0.08, size * 0.22);
+      ctx.stroke();
+      ctx.restore();
+
+      // Downward chevron pulse indicating drop direction.
+      const chevY = half - 6 + Math.sin(this.elapsed * 5) * 1.5;
+      ctx.strokeStyle = 'rgba(254, 249, 195, 0.9)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-5, chevY - 3);
+      ctx.lineTo(0, chevY + 1);
+      ctx.lineTo(5, chevY - 3);
+      ctx.stroke();
+
+      if (isSwapFirst) {
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        ctx.lineDashOffset = -this.elapsed * 24;
+        drawRoundedRect(ctx, -half - 2, -half - 2, size + 4, size + 4, radius + 2);
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.restore();
+      return;
+    }
+
     const style = tile.colorId ? COLOR_META[tile.colorId] : COLOR_META.cyan;
 
     // Selection glow halo.
@@ -927,6 +1094,30 @@ export class BoardRenderer {
       ctx.textBaseline = 'middle';
       ctx.fillStyle = tile.obstacle === 'ice' ? '#082f49' : style.text;
       ctx.fillText(String(tile.value), 0, 1);
+    }
+
+    // Countdown timer pill in top-right corner.
+    if (tile.countdown !== undefined) {
+      const urgent = tile.countdown <= 2;
+      const badgeScale = urgent ? 1 + Math.sin(this.elapsed * 10) * 0.1 : 1;
+      const bx = half - 10;
+      const by = -half + 10;
+      ctx.save();
+      ctx.translate(bx, by);
+      ctx.scale(badgeScale, badgeScale);
+      ctx.beginPath();
+      ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+      ctx.fillStyle = urgent ? '#e11d48' : '#7f1d1d';
+      ctx.fill();
+      ctx.strokeStyle = urgent ? '#fda4af' : '#fca5a5';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.font = `900 10.5px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(String(tile.countdown), 0, 0.5);
+      ctx.restore();
     }
 
     ctx.restore();

@@ -1,39 +1,30 @@
 # Number Swap — Roadmap
 
-خطة استكمال المشروع بعد الانتقال من GameMaker Studio 2 إلى **Web PWA (Vite + TypeScript + HTML5 Canvas)**.
-راجع [`GAME_DESIGN.md`](./GAME_DESIGN.md) لمواصفات التصميم والفيزياء المعتمدة.
+خطة استكمال المشروع على **Web PWA (Vite + TypeScript + HTML5 Canvas)**.
+راجع [`GAME_DESIGN.md`](./GAME_DESIGN.md) لمواصفات **V2 Strategic Edition**.
 
 ## Phase 0 — التنظيف وتأسيس المعمارية ✅
 - [x] حفظ نسخة GameMaker Studio 2 الأصلية على فرع `legacy-gamemaker`
-- [x] تنظيف فرع `main` وتحديث `.gitignore` و`.gitattributes` و`README.md`
 - [x] إعداد Vite + TypeScript (Strict) + Vitest + PWA Manifest & Icon
-- [x] نقل وإصلاح منطق اللعبة الأساسي (`types`, `palette`, `levels`, `rules`, `storage`)
-- [x] اختبارات وحدة تغطي القواعد والبيانات الأساسية
+- [x] اختبارات وحدة للقواعد الأساسية
 
-## Phase 1 — النسخة القابلة للعب + الفيزياء والإحساس (Playable Core + Game Feel) ✅
-- [x] توثيق تصميم اللعبة والفيزياء في `GAME_DESIGN.md`
-- [x] تطوير القواعد: **4-directional Snake Path** + **Backtracking** + **Closed Loop Burst**
-- [x] سلم مكافآت **Rule-of-10 Escalator** (`pair`, `precision`, `double_ten`, `overdrive`, `loop_burst`)
-- [x] محرك لوحة نقي (`src/core/board.ts`): Smart RNG، Special Pieces (`line_clear`, `bomb`)، Chain Detonation، Obstacles (`ice`, `stone`)، Deadlock Detection + Auto-Shuffle
-- [x] **Tactical Swap** بشحنات قابلة لإعادة التعبئة
-- [x] مؤثرات صوتية إجرائية بـ **Web Audio API** (سلم خماسي تصاعدي) + دعم **Haptics**
-- [x] محرك رسم **Canvas 2D** بستايل *Jewel on Slate* مع جاذبية متسارعة، Squash & Stretch، Elastic Neon Ribbon، Hit-Stop، Micro-Shake، جزيئات وموجات صدمة
-- [x] معالجة موحدة للماوس واللمس عبر **Pointer Events**
-- [x] واجهة كاملة: Home، Level Select (Levels 1–6)، Play (Journey & Endless)، Pause/Victory/Defeat Modals، Settings مع حفظ في `localStorage`
-- [x] اختبارات وحدة شاملة للقواعد ومحرك اللوحة
+## Phase 1 — النسخة القابلة للعب + النشر الأولي ✅
+- [x] محرك لوحة نقي (`src/core/board.ts`) + سحب **4-way Snake Path** + **Loop Burst** + **Tactical Swap**
+- [x] محرك رسم **Canvas 2D** بستايل *Jewel on Slate* مع جاذبية متسارعة، Squash & Stretch، Neon Ribbon، Hit-Stop، وMicro-Shake
+- [x] صوتيات **Web Audio API** إجرائية + دعم **Haptics** + حفظ في `localStorage`
+- [x] نشر تلقائي على **GitHub Pages** (`https://mohamdhamed.github.io/Number-Swap/`)
 
-## Phase 2 — الصقل والعمل بدون إنترنت (Polish & Offline PWA)
+## Phase 2 — V2 التخطيط والعمق الاستراتيجي ✅
+- [x] تضييق الأرقام إلى **`1..6`** لإلغاء الأزواج المجانية وفرض سلاسل من 3–5 قطع
+- [x] أهداف مكانية وتهديدات حقيقية: **Golden Cells**، **Drop Keys** (قابلة للـ Swap ومحصنة ضد الانفجار)، و**Countdown Tiles** (`-2` حركات إذا انفجرت)
+- [x] مستويات ألغاز **Clear-the-Board** بدون إعادة ملء (`noRefill`) مضمونة الحل بـ `seed`
+- [x] 8 مستويات Journey متدرجة وموزونة بشارات (`GOLDEN`, `PUZZLE`, `KEYS`, `BOMB`, `VAULT`)
+- [x] **Endless Target Queue** (طابور من 3 أهداف متغيرة من `9..15` مع تصاعد ضغط الـ Countdowns)
+
+## Phase 3 — الصقل والعمل بدون إنترنت (Polish & Offline PWA)
 - [ ] إضافة Service Worker لتشغيل اللعبة Offline بالكامل (PWA Installable)
-- [ ] شاشة Tutorial تفاعلية سريعة للمستوى 1 (توضيح السحب لجمع 10 والـ Swap والـ Loop)
-- [ ] تحسين أنيميشن الشلال ورسوم Loop Preview وتأثيرات الإنجازات
-- [ ] إضافة إحصائيات متقدمة (أطول سلسلة، عدد الـ Loops، عدد الـ Overdrives)
+- [ ] شاشة Tutorial تفاعلية مصغرة للمستويات الجديدة (Golden, Puzzle, Keys, Countdown)
+- [ ] توسيع المستويات إلى 16–24 مستوى مع تحدي يومي ثابت (Daily Seed Puzzle)
 
-## Phase 3 — التوسع والمحتوى (Content Expansion)
-- [ ] توسيع Journey إلى 15–20 مستوى بتدرج فصول متكامل
-- [ ] إضافة عائق `Countdown Tile` (قطعة بعدّاد حركات)
-- [ ] إضافة قطعة `Rainbow` خاصة (أو توسيع التفاعلات بين Bomb × Line Clear)
-- [ ] دعم لوحة متصدرين محلية لأعلى جولات Endless
-
-## Phase 4 — النشر والتغليف (Deployment)
-- [ ] إعداد نشر تلقائي مجاني على GitHub Pages أو Cloudflare Pages
+## Phase 4 — النشر والتغليف (Packaging)
 - [ ] (اختياري) تغليف نفس الكود كـ Android APK/AAB عبر Capacitor

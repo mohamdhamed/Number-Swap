@@ -19,6 +19,15 @@ export const SWAP_PROGRESS_PER_CHARGE = 2;
 /** Bonus points awarded for each leftover move when winning a Journey level. */
 export const MOVES_BONUS_PER_MOVE = 20;
 
+/** Snapshot of board metrics used to evaluate Journey level win conditions. */
+export interface ObjectiveProgress {
+  score: number;
+  colorsCleared: Readonly<Partial<Record<TileColorId, number>>>;
+  goldenCleared: number;
+  keysCollected: number;
+  remainingTiles: number;
+}
+
 /** Compute final Journey level score including leftover-moves bonus. */
 export function calculateFinalLevelScore(score: number, movesLeft: number): number {
   return score + Math.max(0, movesLeft) * MOVES_BONUS_PER_MOVE;
@@ -139,26 +148,30 @@ export function calculateSelectionSum(values: readonly number[]): number {
   return total;
 }
 
-/** A move is valid when at least 2 tiles are selected and their sum is a positive multiple of 10. */
-export function isValidMove(values: readonly number[]): boolean {
-  if (values.length < 2) {
+/** A move is valid when at least 2 tiles are selected and their sum is a positive multiple of `targetSum`. */
+export function isValidMove(values: readonly number[], targetSum = 10): boolean {
+  if (values.length < 2 || targetSum <= 0) {
     return false;
   }
   const sum = calculateSelectionSum(values);
-  return sum > 0 && sum % 10 === 0;
+  return sum > 0 && sum % targetSum === 0;
 }
 
 /**
- * Classify a selection according to the Rule-of-10 Escalator:
- * - Closed loop (`sum % 10 === 0`): `loop_burst` (3.0×, clears matching digit, +2 swap progress, +2 Endless move bonus)
- * - `sum >= 30`: `overdrive` (3.0×, spawns `bomb`, +2 swap progress, +2 Endless move bonus)
- * - `sum >= 20`: `double_ten` (2.0×, spawns `line_clear`, +2 swap progress, +1 Endless move bonus)
- * - `sum === 10` (3+ tiles): `precision` (1.5×, +1 swap progress, +0 Endless move bonus)
- * - `sum === 10` (2 tiles): `pair` (1.0×, +0 swap progress, +0 Endless move bonus)
+ * Classify a selection according to the dynamic Escalator relative to `targetSum` (default 10):
+ * - Closed loop (`sum % targetSum === 0`): `loop_burst` (3.0×, clears matching digit, +2 swap progress, +2 Endless move bonus)
+ * - `sum >= targetSum * 3`: `overdrive` (3.0×, spawns `bomb`, +2 swap progress, +2 Endless move bonus)
+ * - `sum >= targetSum * 2`: `double_ten` (2.0×, spawns `line_clear`, +2 swap progress, +1 Endless move bonus)
+ * - `sum === targetSum` (3+ tiles): `precision` (1.5×, +1 swap progress, +0 Endless move bonus)
+ * - `sum === targetSum` (2 tiles): `pair` (1.0×, +0 swap progress, +0 Endless move bonus)
  */
-export function classifyMove(values: readonly number[], isLoop: boolean): MoveClassification {
+export function classifyMove(
+  values: readonly number[],
+  isLoop: boolean,
+  targetSum = 10,
+): MoveClassification {
   const sum = calculateSelectionSum(values);
-  if (values.length < 2 || sum <= 0 || sum % 10 !== 0) {
+  if (values.length < 2 || targetSum <= 0 || sum <= 0 || sum % targetSum !== 0) {
     return {
       valid: false,
       sum,
@@ -181,13 +194,13 @@ export function classifyMove(values: readonly number[], isLoop: boolean): MoveCl
     multiplier = 3.0;
     swapChargeGain = 2;
     endlessMoveBonus = 2;
-  } else if (sum >= 30) {
+  } else if (sum >= targetSum * 3) {
     tier = 'overdrive';
     multiplier = 3.0;
     spawnSpecial = 'bomb';
     swapChargeGain = 2;
     endlessMoveBonus = 2;
-  } else if (sum >= 20) {
+  } else if (sum >= targetSum * 2) {
     tier = 'double_ten';
     multiplier = 2.0;
     spawnSpecial = 'line_clear';
@@ -217,7 +230,7 @@ export function classifyMove(values: readonly number[], isLoop: boolean): MoveCl
   };
 }
 
-/** Determine earned stars (0..3) from a score or clear count against ascending thresholds. */
+/** Determine earned stars (0..3) from a score against ascending thresholds. */
 export function calculateStars(
   metric: number,
   thresholds: readonly [number, number, number],
@@ -229,21 +242,26 @@ export function calculateStars(
   return stars;
 }
 
-/** Check whether the current board metrics satisfy a level's objective. */
+/** Check whether the current board metrics satisfy a Journey level's objective. */
 export function isObjectiveComplete(
   objective: LevelObjective,
-  score: number,
-  colorsCleared: Readonly<Partial<Record<TileColorId, number>>>,
+  stats: ObjectiveProgress,
 ): boolean {
   switch (objective.type) {
     case 'score':
-      return score >= objective.targetScore;
+      return stats.score >= objective.targetScore;
     case 'clear_color':
-      return (colorsCleared[objective.colorId] ?? 0) >= objective.targetCount;
+      return (stats.colorsCleared[objective.colorId] ?? 0) >= objective.targetCount;
     case 'clear_multiple_colors':
       return objective.targets.every(
-        (target) => (colorsCleared[target.colorId] ?? 0) >= target.targetCount,
+        (target) => (stats.colorsCleared[target.colorId] ?? 0) >= target.targetCount,
       );
+    case 'clear_golden':
+      return stats.goldenCleared >= objective.targetCount;
+    case 'drop_keys':
+      return stats.keysCollected >= objective.targetCount;
+    case 'clear_board':
+      return stats.remainingTiles === 0;
   }
 }
 

@@ -276,9 +276,57 @@ canvas {
   gap: 3px;
 }
 
+.level-name-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .level-name {
   font-weight: 800;
   font-size: 1rem;
+}
+
+.level-tag {
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.4);
+  background: rgba(34, 211, 238, 0.14);
+  color: var(--accent);
+}
+
+.level-tag--GOLDEN {
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--amber);
+}
+
+.level-tag--PUZZLE {
+  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.14);
+  color: var(--emerald);
+}
+
+.level-tag--KEYS {
+  border-color: rgba(250, 204, 21, 0.5);
+  background: rgba(250, 204, 21, 0.16);
+  color: #fde047;
+}
+
+.level-tag--BOMB {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(251, 113, 133, 0.16);
+  color: var(--danger);
+}
+
+.level-tag--VAULT {
+  border-color: rgba(167, 139, 250, 0.55);
+  background: rgba(167, 139, 250, 0.16);
+  color: #c4b5fd;
 }
 
 .level-objective {
@@ -430,6 +478,48 @@ canvas {
 .score-pill strong {
   color: var(--text);
   font-variant-numeric: tabular-nums;
+}
+
+.target-queue {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.target-queue__label {
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.target-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  font-size: 0.88rem;
+  font-weight: 800;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.target-chip--active {
+  background: rgba(34, 211, 238, 0.18);
+  border-color: var(--accent);
+  color: #f8fafc;
+  font-size: 1rem;
+  min-width: 40px;
+  height: 30px;
+  box-shadow: 0 0 14px rgba(34, 211, 238, 0.25);
 }
 
 .sum-bar {

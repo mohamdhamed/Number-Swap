@@ -177,6 +177,30 @@ export class SoundEngine {
   playPing(): void {
     this.tone(659.25, 0.12, 'sine', 0.14);
   }
+
+  playGoldenClear(): void {
+    this.tone(987.77, 0.12, 'triangle', 0.13, 0);
+    this.tone(1318.51, 0.22, 'sine', 0.14, 0.055);
+  }
+
+  playKeyCollect(): void {
+    const notes = [659.25, 783.99, 1046.5, 1318.51];
+    notes.forEach((freq, i) => {
+      this.tone(freq, 0.22, 'triangle', 0.16, i * 0.055);
+    });
+    triggerHaptic([18, 22, 26]);
+  }
+
+  playDefuse(): void {
+    this.tone(880, 0.1, 'sine', 0.13, 0);
+    this.tone(1174.66, 0.18, 'triangle', 0.14, 0.05);
+  }
+
+  playCountdownAlarm(): void {
+    this.tone(190, 0.16, 'sawtooth', 0.12, 0, 120);
+    this.tone(160, 0.22, 'sawtooth', 0.12, 0.14, 95);
+    triggerHaptic([35, 30, 35]);
+  }
 }
 
 export const sfx = new SoundEngine();

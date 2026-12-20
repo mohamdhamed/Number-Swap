@@ -1,63 +1,54 @@
-# Number Swap — Game Design & Physics Specification
+# Number Swap — Game Design & Physics Specification (V2 Strategic Edition)
 
 ## 1. Visual Identity ("Jewel on Slate")
 - **Base canvas:** Deep Slate (`#0B1120`) with subtle recessed grid cells (`#131C31`).
-- **Tiles:** Rounded jewel-toned cards with a unique 1:1 color mapping for digits `1..9`, subtle top glossy highlight, bold high-contrast digit, and crisp outer glow when selected.
-- **Chapter Ambient Glow:** Soft radial background tint shifts cleanly per chapter (`cyan`, `emerald`, `amber`, `violet`) instead of busy background bitmaps.
-- **High-DPI & OLED-friendly:** Rendered 100% on Canvas 2D with `devicePixelRatio` scaling and minimal battery usage.
+- **Digits `1..6` Palette:** Six maximally distinct Jewel-on-Slate hues (`cyan`, `emerald`, `amber`, `orange`, `rose`, `violet`) mapped 1:1 to digits `1..6`.
+- **Chapter Ambient Glow:** Soft radial background tint shifts per chapter (`cyan`, `emerald`, `amber`, `violet`).
+- **High-DPI & OLED-friendly:** Rendered 100% on Canvas 2D with `devicePixelRatio` scaling.
 
-## 2. Physics & Game Feel
-- **Grid Logic + Spring/Gravity Physics:** Gameplay invariants remain strictly grid-based (`6×6` or `7×7`) for crisp touch targeting and guaranteed solvability, while motion feels tactile and physical:
-  - **Accelerated gravity:** `vy += 3200 * dt` (CSS px/s²) with staggered column drops (`25ms` per column).
-  - **Squash & Stretch + Bounce:** Landing tiles compress (`scaleX = 1.15, scaleY = 0.85`) and spring back to `1.0`.
-  - **Elastic Neon Ribbon:** Connects selected tile centers (and closes onto the loop anchor for loops) with a live color shift:
-    - Building: white/cyan
-    - Sum `10`: emerald (`#34d399`)
-    - Sum `20` / `30+`: gold (`#fbbf24`)
-    - Valid Loop Burst: magenta (`#e879f9`)
-  - **Pentatonic Audio Feedback:** Each added tile steps up a C-major pentatonic scale via procedural Web Audio API synthesis, paired with subtle mobile haptics (`navigator.vibrate`).
-  - **Impact Juice:** `35ms` hit-stop on `overdrive` / `loop_burst`, non-drifting micro-shake around `(0, 0)`, colored burst particles, expanding shockwave rings, and floating score/tier popups.
+## 2. Why `1..6` (Instead of `1..9`)?
+With digits `1..9`, every single digit has a trivial 2-tile complement summing to `10`. Narrowing to **`1..6`** removes instant pairs for `1`, `2`, and `3`, forcing **3–5 tile Snake Paths**, spatial planning, and real tactical use of **Swap**.
 
-## 3. Input & Selection (4-Directional Snake Path + Loop)
-- **Orthogonal only** (up, down, left, right) for mobile precision and spatial puzzle depth.
-- **Backtracking:** Dragging back onto the immediately preceding tile smoothly pops the last tile (or uncloses a locked loop).
-- **Closed Loop:** Returning to any earlier tile on a path of length `4+` closes the loop (`isLoop = true`, `loopAnchor = candidate`) without duplicating the tile in the path.
-- **Zero-penalty cancel:** Releasing an invalid chain cancels cleanly with no move lost.
+## 3. Physics & Game Feel
+- **Grid Logic + Spring/Gravity Physics:**
+  - Accelerated gravity (`vy += 3200 * dt`) with staggered column drops (`25ms` per column).
+  - **Squash & Stretch + Bounce** on landing.
+  - **Elastic Neon Ribbon** rendered in two layers (under-tile glow aura + over-tile translucent ribbon and glowing node rings).
+  - **Pentatonic Web Audio SFX** + subtle mobile haptics (`navigator.vibrate`), plus V2 cues for Golden clears, Key collection, Defuse relief, and Countdown alarms.
+  - **Hit-Stop (`35ms`)**, non-drifting micro-shake, particles, beams, shockwaves, and score popups.
 
-## 4. Rule-of-10 Escalator
+## 4. Input & Selection (4-Directional Snake Path + Loop)
+- **Orthogonal only** (up, down, left, right).
+- **Backtracking** pops the last tile (or uncloses a locked loop).
+- **Closed Loop:** Returning to an earlier cell on a path of length `4+` closes a loop (`isLoop = true`) without duplicating the anchor tile.
 
-| Move | Classification | Score Multiplier | Special Spawn | Swap Progress | Endless Move Bonus |
+## 5. Dynamic Escalator (relative to active `targetSum`, default `10`)
+
+| Move | Classification | Multiplier | Special Spawn | Swap Progress | Endless Move Bonus |
 |---|---|---|---|---|---|
-| `sum === 10` (2 tiles) | `pair` | `1.0×` | — | `+0` | `+0` (`-1` net) |
-| `sum === 10` (3+ tiles) | `precision` | `1.5×` | — | `+1` | `+0` (`-1` net) |
-| `20 <= sum < 30` | `double_ten` | `2.0×` | `line_clear` (row/col) | `+2` | `+1` (`0` net / free) |
-| `sum >= 30` | `overdrive` | `3.0×` | `bomb` (`3×3`) | `+2` | `+2` (`+1` net) |
-| Closed Loop (`sum % 10 === 0`) | `loop_burst` | `3.0×` | Clears all matching digit | `+2` | `+2` (`+1` net) |
+| `sum === target` (2 tiles) | `pair` | `1.0×` | — | `+0` | `+0` (`-1` net) |
+| `sum === target` (3+ tiles) | `precision` | `1.5×` | — | `+1` | `+0` (`-1` net) |
+| `sum >= target * 2` | `double_ten` | `2.0×` | `line_clear` (row/col) | `+2` | `+1` (`0` net / free) |
+| `sum >= target * 3` | `overdrive` | `3.0×` | `bomb` (`3×3`) | `+2` | `+2` (`+1` net) |
+| Closed Loop (`sum % target === 0`) | `loop_burst` | `3.0×` | Clears all matching digit | `+2` | `+2` (`+1` net) |
 
 > **Swap Charge Conversion:** Every `2` points of `swapProgress` grants `+1` tactical Swap charge (capped at `5`).
 
-## 5. Tactical Swap
-- Toggle Swap mode from the bottom action bar to swap any **2 orthogonally adjacent non-stone tiles**.
-- Used strategically to assemble **Closed Loops** or **Overdrive (`30+`)** chains.
-- Consumes `1` charge on execution; starts with `2` charges (`3` on Level 6) and refills via `precision` / `double_ten` / `overdrive` / `loop_burst`.
-
-## 6. Special Pieces & Obstacles
-- **`line_clear`:** Clears the entire row or column matching the last drag direction when included in a valid move or caught in another blast.
-- **`bomb`:** Clears a `3×3` area centered on the bomb tile.
-- **Chain Detonation:** Special blasts trigger any other specials they hit in BFS waves (with cycle prevention) and award `+10` bonus points per extra cleared tile.
-- **`ice`:** Selectable numbered tile encased in frost. Its first hit **thaws** the ice (tile stays on the board and is NOT counted as cleared until subsequently cleared).
-- **`stone`:** Unselectable, unswappable obsidian block that falls with gravity. Shatters when orthogonally adjacent to any cleared numbered tile or hit directly by a special blast.
+## 6. V2 Strategic Mechanics
+- **Golden Cells (`clear_golden`):** Specific board coordinates glow gold; clearing a numbered tile on a Golden Cell (not merely thawing ice) clears it.
+- **Drop Keys (`drop_keys`):** Unselectable brushed-gold keys immune to `bomb`/`line_clear` blasts. They fall with gravity, **can be swapped**, and collect automatically when reaching the bottom row (`+40` bonus).
+- **Countdown Tiles:** Numbered tiles with a turn counter. Clearing them defuses the bomb (`+25` bonus). If the counter hits `0`, the tile locks into a `'stone'` block and applies a **`-2` moves** penalty.
+- **Clear-the-Board Chess Puzzles (`clear_board` + `noRefill: true`):** Seeded serpentine generator partitions every cell into exact-`10` chunks (`2..4` tiles using `1..6`). Zero new tiles spawn from above, and deadlock triggers no auto-shuffle (use Swap or Restart).
+- **Tactical Swap:** Exchanges any two orthogonally adjacent **swappable** tiles (numbers and/or keys; stones and empty slots blocked).
 
 ## 7. Game Modes
-- **Journey (Levels 1–6):** Quick `16–24` move puzzles progressing across chapters:
-  1. *First Tens* (`6×6`, score `120`)
-  2. *Chain Craft* (`6×6`, score `220`)
-  3. *Emerald Hunt* (`7×7`, clear `16` Green)
-  4. *Dual Spectrum* (`7×7`, clear `10` Red + `10` Cyan)
-  5. *Frozen Vault* (`7×7`, score `340`, 4 `ice`)
-  6. *Obsidian Core* (`7×7`, score `420`, 3 `stone` + 2 `ice`)
-- **Endless (`Move Bank`):** Starts with `15` moves on a `7×7` board. Smart Spawner scales difficulty upward as score rises (`easy` → `medium` → `hard`, plus occasional `ice` drops capped at 4 on board). Rewards `double_ten` (free move) and `overdrive`/`loop_burst` (`+1` net move).
-
-## 8. Safety & Fair Play
-- **Deadlock Detection & Auto-Shuffle:** Bounded orthogonal DFS verifies at least one valid chain of length `2..4` summing to a multiple of `10`. If none exists after a refill, non-stone digits reshuffle automatically (with deterministic fallback pair placement).
-- **Local Persistence:** Progress, stars, Endless high score, and master volume are persisted in `localStorage`.
+- **Journey (8 tight strategic levels):**
+  1. **L1 — Golden Cross** (`5×5`, 10 moves, `GOLDEN`, 5 Golden Cells)
+  2. **L2 — Corner Siege** (`6×6`, 12 moves, `GOLDEN`, 8 Golden Cells)
+  3. **L3 — Chess Clear I** (`5×5`, 11 moves, `PUZZLE`, `noRefill`, seed `1031`)
+  4. **L4 — Key Drop** (`6×6`, 12 moves, `KEYS`, 2 Keys)
+  5. **L5 — Ticking Clock** (`6×6`, 13 moves, `BOMB`, 6 Golden Cells + 2 Countdowns)
+  6. **L6 — Frozen Keys** (`6×6`, 14 moves, `KEYS`, 2 Keys + 4 Ice)
+  7. **L7 — Chess Clear II** (`6×6`, 16 moves, `PUZZLE`, `noRefill`, seed `2077` + 2 Ice)
+  8. **L8 — Vault Master** (`6×6`, 15 moves, `VAULT`, 8 Golden Cells + 2 Stones + 2 Ice + 2 Countdowns)
+- **Endless Target Queue:** `6×6` board, starts with `10` moves and a visible 3-item `Target Queue` drawn from `[9..15]`. Spawns a `6`-turn Countdown Bomb every 5 moves (capped at 2 active on board).

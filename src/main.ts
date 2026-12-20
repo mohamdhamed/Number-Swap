@@ -1,10 +1,16 @@
 import './style.css';
 import { sfx } from './audio';
 import {
+  collectKeysAfterSwap,
+  countRemainingNumberTiles,
   createBoard,
+  createSolvableClearBoard,
   executeTacticalSwap,
   getTile,
   isSelectableTile,
+  isSwappableTile,
+  pickEndlessTarget,
+  posKey,
   resolveMove,
   type BoardGrid,
   type Difficulty,
@@ -41,9 +47,11 @@ import { isLevelUnlocked, loadProgress, resetProgress, saveProgress } from './st
 
 type Screen = 'home' | 'levels' | 'play' | 'settings';
 
-const ENDLESS_GRID_SIZE = 7;
-const ENDLESS_START_MOVES = 15;
+const ENDLESS_GRID_SIZE = 6;
+const ENDLESS_START_MOVES = 10;
 const ENDLESS_START_SWAPS = 2;
+const ENDLESS_COUNTDOWN_INTERVAL = 5;
+const ENDLESS_COUNTDOWN_TURNS = 6;
 
 interface GameSession {
   mode: GameMode;
@@ -53,8 +61,14 @@ interface GameSession {
   selection: SelectionState;
   pointerPos: { x: number; y: number } | null;
   movesLeft: number;
+  movesMade: number;
   score: number;
   colorsCleared: Partial<Record<TileColorId, number>>;
+  goldenCells: Set<string>;
+  goldenCleared: number;
+  goldenTotal: number;
+  keysCollected: number;
+  targetQueue: number[];
   swapCharges: number;
   swapProgress: number;
   swapMode: boolean;
@@ -64,6 +78,7 @@ interface GameSession {
   isNewBest: boolean;
   earnedStars: 0 | 1 | 2 | 3;
   movesBonus: number;
+  lostReason: 'moves' | 'stuck';
   lastValidKey: string;
 }
 
@@ -86,6 +101,7 @@ let resetConfirmArmed = false;
 let movesBadgeEl: HTMLElement | null = null;
 let movesValueEl: HTMLElement | null = null;
 let objectiveBarEl: HTMLElement | null = null;
+let targetQueueEl: HTMLElement | null = null;
 let sumBarEl: HTMLElement | null = null;
 let swapBtnEl: HTMLButtonElement | null = null;
 let muteBtnEl: HTMLButtonElement | null = null;
@@ -112,7 +128,14 @@ function showToast(message: string): void {
   toastTimer = window.setTimeout(() => {
     toastEl?.remove();
     toastTimer = null;
-  }, 1800);
+  }, 1900);
+}
+
+function getActiveTargetSum(s: GameSession): number {
+  if (s.mode === 'endless') {
+    return s.targetQueue[0] ?? 10;
+  }
+  return 10;
 }
 
 function formatObjectiveText(objective: LevelObjective): string {
@@ -125,14 +148,20 @@ function formatObjectiveText(objective: LevelObjective): string {
       return objective.targets
         .map((t) => `${t.targetCount} ${COLOR_META[t.colorId].label}`)
         .join(' + ');
+    case 'clear_golden':
+      return `Clear ${objective.targetCount} Golden`;
+    case 'drop_keys':
+      return `Drop ${objective.targetCount} Keys`;
+    case 'clear_board':
+      return 'Clear Entire Board';
   }
 }
 
 function getEndlessDifficulty(score: number): { difficulty: Difficulty; spawnIceChance: number } {
-  if (score >= 1200) {
+  if (score >= 900) {
     return { difficulty: 'hard', spawnIceChance: 0.08 };
   }
-  if (score >= 500) {
+  if (score >= 350) {
     return { difficulty: 'medium', spawnIceChance: 0.04 };
   }
   return { difficulty: 'easy', spawnIceChance: 0 };
@@ -142,8 +171,8 @@ function getSessionTheme(s: GameSession): ChapterTheme {
   if (s.mode === 'journey' && s.level) {
     return s.level.theme;
   }
-  if (s.score >= 1200) return 'violet';
-  if (s.score >= 500) return 'amber';
+  if (s.score >= 900) return 'violet';
+  if (s.score >= 350) return 'amber';
   return 'cyan';
 }
 
@@ -170,7 +199,7 @@ function getRibbonStyle(s: GameSession): { color: string; glow: boolean } {
     return { color: '#e2e8f0', glow: false };
   }
   const values = getSelectionValues(s);
-  const info = classifyMove(values, s.selection.isLoop);
+  const info = classifyMove(values, s.selection.isLoop, getActiveTargetSum(s));
   if (!info.valid) {
     return { color: '#e2e8f0', glow: false };
   }
@@ -196,6 +225,7 @@ function teardownPlay(): void {
   movesBadgeEl = null;
   movesValueEl = null;
   objectiveBarEl = null;
+  targetQueueEl = null;
   sumBarEl = null;
   swapBtnEl = null;
   muteBtnEl = null;
@@ -225,7 +255,33 @@ function startJourneyLevel(levelId: number): void {
   const level = getLevelById(levelId);
   if (!level) return;
 
-  const { grid, nextTileId } = createBoard(level.gridSize, level.difficulty, level.obstacles ?? []);
+  let grid: BoardGrid;
+  let nextTileId: number;
+
+  if (level.noRefill && level.seed !== undefined) {
+    const icePositions = (level.obstacles ?? [])
+      .filter((o) => o.type === 'ice')
+      .map((o) => ({ col: o.col, row: o.row }));
+    const created = createSolvableClearBoard(level.gridSize, level.seed, icePositions);
+    grid = created.grid;
+    nextTileId = created.nextTileId;
+  } else {
+    const created = createBoard(
+      level.gridSize,
+      level.difficulty,
+      level.obstacles ?? [],
+      Math.random,
+      1,
+      level.countdownSpawns ?? [],
+    );
+    grid = created.grid;
+    nextTileId = created.nextTileId;
+  }
+
+  const goldenCells = new Set<string>(
+    (level.goldenCells ?? []).map((p) => posKey(p.col, p.row)),
+  );
+
   session = {
     mode: 'journey',
     level,
@@ -234,8 +290,14 @@ function startJourneyLevel(levelId: number): void {
     selection: createEmptySelection(),
     pointerPos: null,
     movesLeft: level.moves,
+    movesMade: 0,
     score: 0,
     colorsCleared: {},
+    goldenCells,
+    goldenCleared: 0,
+    goldenTotal: goldenCells.size,
+    keysCollected: 0,
+    targetQueue: [10],
     swapCharges: level.initialSwaps,
     swapProgress: 0,
     swapMode: false,
@@ -245,6 +307,7 @@ function startJourneyLevel(levelId: number): void {
     isNewBest: false,
     earnedStars: 0,
     movesBonus: 0,
+    lostReason: 'moves',
     lastValidKey: '',
   };
 
@@ -254,6 +317,10 @@ function startJourneyLevel(levelId: number): void {
 
 function startEndlessMode(): void {
   const { grid, nextTileId } = createBoard(ENDLESS_GRID_SIZE, 'easy');
+  const t1 = pickEndlessTarget(grid);
+  const t2 = pickEndlessTarget(grid, t1);
+  const t3 = pickEndlessTarget(grid, t2);
+
   session = {
     mode: 'endless',
     level: null,
@@ -262,8 +329,14 @@ function startEndlessMode(): void {
     selection: createEmptySelection(),
     pointerPos: null,
     movesLeft: ENDLESS_START_MOVES,
+    movesMade: 0,
     score: 0,
     colorsCleared: {},
+    goldenCells: new Set<string>(),
+    goldenCleared: 0,
+    goldenTotal: 0,
+    keysCollected: 0,
+    targetQueue: [t1, t2, t3],
     swapCharges: ENDLESS_START_SWAPS,
     swapProgress: 0,
     swapMode: false,
@@ -273,6 +346,7 @@ function startEndlessMode(): void {
     isNewBest: false,
     earnedStars: 0,
     movesBonus: 0,
+    lostReason: 'moves',
     lastValidKey: '',
   };
 
@@ -289,7 +363,7 @@ function renderHome(): void {
     <div class="home-hero">
       <div class="brand-mark" aria-hidden="true">10</div>
       <h1 class="title">Number Swap</h1>
-      <p class="subtitle">Swipe 4-way chains summing to multiples of 10. Build loops, trigger specials, and outlast the board.</p>
+      <p class="subtitle">Tactical 1–6 digit chains. Plan loops, clear golden cells, drop keys, solve no-refill puzzles, and beat the Target Queue.</p>
     </div>
 
     <div class="stats">
@@ -299,14 +373,14 @@ function renderHome(): void {
 
     <div class="cta-stack">
       <button type="button" class="btn btn-primary" data-action="journey">Play Journey</button>
-      <button type="button" class="btn btn-secondary" data-action="endless">Endless Mode</button>
+      <button type="button" class="btn btn-secondary" data-action="endless">Endless Target Queue</button>
       <button type="button" class="btn btn-ghost" data-action="settings">Settings</button>
     </div>
 
     <div class="hint-card">
-      <strong>How to play:</strong> Drag orthogonally across digits to hit <strong>10</strong> (clear),
-      <strong>20</strong> (Line Clear), <strong>30+</strong> (Bomb), or close a <strong>Loop</strong>
-      to wipe every matching digit. Use <strong>Swap</strong> to exchange two adjacent tiles.
+      <strong>V2 Rules:</strong> Digits are <strong>1–6</strong>, so plan 3–5 tile chains.
+      Hit <strong>2× target</strong> for a Line Clear, <strong>3×</strong> for a Bomb, or close a
+      <strong>Loop</strong> to clear all matching digits. Watch for <strong>Countdown Bombs</strong> (-2 moves if locked!).
     </div>
   `;
 
@@ -358,15 +432,26 @@ function renderLevels(): void {
     const meta = document.createElement('div');
     meta.className = 'level-meta';
 
-    const name = document.createElement('div');
+    const nameRow = document.createElement('div');
+    nameRow.className = 'level-name-row';
+
+    const name = document.createElement('span');
     name.className = 'level-name';
     name.textContent = `${level.id}. ${level.name}`;
+    nameRow.append(name);
+
+    if (level.tag) {
+      const tag = document.createElement('span');
+      tag.className = `level-tag level-tag--${level.tag}`;
+      tag.textContent = level.tag;
+      nameRow.append(tag);
+    }
 
     const objective = document.createElement('div');
     objective.className = 'level-objective';
     objective.textContent = `${formatObjectiveText(level.objective)} · ${level.moves} moves · ${level.gridSize}×${level.gridSize}`;
 
-    meta.append(name, objective);
+    meta.append(nameRow, objective);
 
     const badge = document.createElement('div');
     badge.className = 'level-badge';
@@ -488,10 +573,14 @@ function enterPlayScreen(): void {
   titleWrap.className = 'hud-title';
   const label = document.createElement('span');
   label.className = 'hud-label';
-  label.textContent = activeSession.mode === 'journey' && activeSession.level ? `Level ${activeSession.level.id}` : 'Endless';
+  label.textContent =
+    activeSession.mode === 'journey' && activeSession.level
+      ? `Level ${activeSession.level.id}${activeSession.level.tag ? ` · ${activeSession.level.tag}` : ''}`
+      : 'Endless';
   const name = document.createElement('span');
   name.className = 'hud-name';
-  name.textContent = activeSession.mode === 'journey' && activeSession.level ? activeSession.level.name : 'Move Bank';
+  name.textContent =
+    activeSession.mode === 'journey' && activeSession.level ? activeSession.level.name : 'Target Queue';
   titleWrap.append(label, name);
 
   movesBadgeEl = document.createElement('div');
@@ -508,6 +597,13 @@ function enterPlayScreen(): void {
   // Objective progress bar
   objectiveBarEl = document.createElement('div');
   objectiveBarEl.className = 'objective-bar';
+
+  // Endless Target Queue strip
+  targetQueueEl = document.createElement('div');
+  targetQueueEl.className = 'target-queue';
+  if (activeSession.mode !== 'endless') {
+    targetQueueEl.style.display = 'none';
+  }
 
   // Live selection sum bar
   sumBarEl = document.createElement('div');
@@ -544,7 +640,7 @@ function enterPlayScreen(): void {
 
   modalHostEl = document.createElement('div');
 
-  screen.append(hudRow, objectiveBarEl, sumBarEl, canvasWrap, actionBar, modalHostEl);
+  screen.append(hudRow, objectiveBarEl, targetQueueEl, sumBarEl, canvasWrap, actionBar, modalHostEl);
   appRoot.replaceChildren(screen);
 
   // Initialize Canvas Renderer
@@ -552,7 +648,8 @@ function enterPlayScreen(): void {
   const gridSize = activeSession.grid.length;
   const computeBoardSize = (): number => {
     const wrapW = canvasWrap.clientWidth || 360;
-    const availH = Math.max(260, window.innerHeight - 280);
+    const extraOffset = activeSession.mode === 'endless' ? 320 : 280;
+    const availH = Math.max(260, window.innerHeight - extraOffset);
     return Math.min(wrapW, availH, 440);
   };
   renderer.resize(computeBoardSize(), gridSize);
@@ -570,11 +667,11 @@ function enterPlayScreen(): void {
     clientToCanvas: (cx, cy) => renderer?.clientToCanvas(cx, cy) ?? { x: 0, y: 0 },
     isInteractionAllowed: () => session !== null && session.status === 'playing' && !session.paused,
     isSwapMode: () => session !== null && session.swapMode,
-    canPickSwapTile: (pos) => session !== null && isSelectableTile(getTile(session.grid, pos)),
+    canPickSwapTile: (pos) => session !== null && isSwappableTile(getTile(session.grid, pos)),
     onSwapInvalidPick: () => {
       sfx.playInvalid();
       renderer?.triggerShake(2.5, 0.12);
-      showToast('Cannot swap stone blocks');
+      showToast('Cannot swap stone or empty slot');
     },
     onDragStart: (pos, pointerPos) => handleDragStep(pos, pointerPos),
     onDragMove: (pos, pointerPos) => handleDragMove(pos, pointerPos),
@@ -609,6 +706,7 @@ function gameLoop(now: number): void {
       ribbonGlow: ribbon.glow,
       swapMode: session.swapMode,
       swapFirstPick: session.swapFirstPick,
+      goldenCells: session.goldenCells,
       theme: getSessionTheme(session),
     });
   }
@@ -627,7 +725,7 @@ function handleDragStep(pos: GridPos, pointerPos: { x: number; y: number }): voi
 
   session.selection = next;
   const values = getSelectionValues(session);
-  const info = classifyMove(values, session.selection.isLoop);
+  const info = classifyMove(values, session.selection.isLoop, getActiveTargetSum(session));
 
   if (action === 'backtrack' || action === 'unclose_loop') {
     sfx.playBacktrack();
@@ -662,12 +760,24 @@ function handleDragEnd(): void {
   if (!hadSelection) return;
 
   const isEndless = current.mode === 'endless';
-  const endlessCfg = isEndless ? getEndlessDifficulty(current.score) : { difficulty: getSessionDifficulty(current), spawnIceChance: 0 };
+  const endlessCfg = isEndless
+    ? getEndlessDifficulty(current.score)
+    : { difficulty: getSessionDifficulty(current), spawnIceChance: 0 };
+  const activeTarget = getActiveTargetSum(current);
+  const nextMoveNumber = current.movesMade + 1;
+  const spawnCountdownTurns =
+    isEndless && nextMoveNumber % ENDLESS_COUNTDOWN_INTERVAL === 0
+      ? ENDLESS_COUNTDOWN_TURNS
+      : undefined;
 
   const { resolution, nextTileId } = resolveMove(current.grid, current.selection, {
     difficulty: endlessCfg.difficulty,
     nextTileId: current.nextTileId,
+    targetSum: activeTarget,
+    noRefill: current.level?.noRefill ?? false,
+    goldenCells: current.goldenCells,
     spawnIceChance: endlessCfg.spawnIceChance,
+    ...(spawnCountdownTurns !== undefined ? { spawnCountdownTurns } : {}),
     ...(current.level ? { allowedSpecialPieces: current.level.allowedSpecialPieces } : {}),
   });
 
@@ -683,19 +793,29 @@ function handleDragEnd(): void {
   }
 
   current.nextTileId = nextTileId;
+  current.movesMade++;
   current.score += resolution.totalScore;
+  current.goldenCleared += resolution.clearedGoldenCells.length;
+  current.keysCollected += resolution.collectedKeys.length;
 
   for (const [colorId, delta] of Object.entries(resolution.colorsClearedDelta)) {
     const key = colorId as TileColorId;
     current.colorsCleared[key] = (current.colorsCleared[key] ?? 0) + (delta ?? 0);
   }
 
-  // Moves calculation (Endless rewards double_ten = net 0, overdrive/loop = net +1).
+  // Moves calculation including countdown expiration penalties.
   if (current.mode === 'endless') {
-    current.movesLeft = Math.max(0, current.movesLeft - 1 + resolution.classification.endlessMoveBonus);
+    current.movesLeft = Math.max(
+      0,
+      current.movesLeft - 1 + resolution.classification.endlessMoveBonus - resolution.countdownPenaltyMoves,
+    );
+    // Advance Target Queue.
+    current.targetQueue.shift();
+    const lastQueued = current.targetQueue[current.targetQueue.length - 1];
+    current.targetQueue.push(pickEndlessTarget(current.grid, lastQueued));
     setTheme(getSessionTheme(current));
   } else {
-    current.movesLeft = Math.max(0, current.movesLeft - 1);
+    current.movesLeft = Math.max(0, current.movesLeft - 1 - resolution.countdownPenaltyMoves);
   }
 
   // Swap charge accumulation.
@@ -716,6 +836,20 @@ function handleDragEnd(): void {
   if (resolution.classification.tier) {
     sfx.playClear(resolution.classification.tier);
   }
+  if (resolution.clearedGoldenCells.length > 0) {
+    sfx.playGoldenClear();
+  }
+  if (resolution.collectedKeys.length > 0) {
+    sfx.playKeyCollect();
+    showToast(`Key Collected! (${current.keysCollected})`);
+  }
+  if (resolution.defusedCountdowns.length > 0) {
+    sfx.playDefuse();
+  }
+  if (resolution.expiredCountdowns.length > 0) {
+    sfx.playCountdownAlarm();
+    showToast(`Bomb locked! -${resolution.countdownPenaltyMoves} moves`);
+  }
   for (const wave of resolution.detonationWaves) {
     if (wave.type !== 'loop_burst') {
       sfx.playSpecialDetonate(wave.wave, Math.max(0, wave.wave - 1) * 0.1);
@@ -729,7 +863,7 @@ function handleDragEnd(): void {
   renderer.triggerMoveEffects(resolution);
   renderer.syncBoard(current.grid, resolution.falls);
 
-  checkSessionEnd(current);
+  checkSessionEnd(current, resolution.noValidMovesLeft);
   updateHud();
 }
 
@@ -754,7 +888,7 @@ function handleSwapAttempt(a: GridPos, b: GridPos): void {
   if (!tileA || !tileB || !executeTacticalSwap(session.grid, a, b)) {
     sfx.playInvalid();
     renderer.triggerShake(2.5, 0.12);
-    showToast('Cannot swap stone blocks');
+    showToast('Cannot swap stone or empty slot');
     return;
   }
 
@@ -764,6 +898,23 @@ function handleSwapAttempt(a: GridPos, b: GridPos): void {
 
   sfx.playSwap();
   renderer.animateSwap(tileA, tileB);
+
+  // Immediately collect any Key that was swapped onto the bottom row.
+  const keyResult = collectKeysAfterSwap(session.grid, {
+    difficulty: getSessionDifficulty(session),
+    nextTileId: session.nextTileId,
+    noRefill: session.level?.noRefill ?? false,
+  });
+  if (keyResult.collectedPositions.length > 0) {
+    session.nextTileId = keyResult.nextTileId;
+    session.keysCollected += keyResult.collectedPositions.length;
+    session.score += keyResult.collectedPositions.length * 40;
+    sfx.playKeyCollect();
+    showToast(`Key Collected! (${session.keysCollected})`);
+    renderer.syncBoard(session.grid, keyResult.falls);
+    checkSessionEnd(session, false);
+  }
+
   updateHud();
 }
 
@@ -778,9 +929,18 @@ function handleMuteToggle(): void {
   updateHud();
 }
 
-function checkSessionEnd(s: GameSession): void {
+function checkSessionEnd(s: GameSession, noValidMovesLeft: boolean): void {
   if (s.mode === 'journey' && s.level) {
-    if (isObjectiveComplete(s.level.objective, s.score, s.colorsCleared)) {
+    const remainingTiles = countRemainingNumberTiles(s.grid);
+    const won = isObjectiveComplete(s.level.objective, {
+      score: s.score,
+      colorsCleared: s.colorsCleared,
+      goldenCleared: s.goldenCleared,
+      keysCollected: s.keysCollected,
+      remainingTiles,
+    });
+
+    if (won) {
       s.status = 'won';
       s.movesBonus = s.movesLeft * MOVES_BONUS_PER_MOVE;
       const finalScore = calculateFinalLevelScore(s.score, s.movesLeft);
@@ -794,8 +954,21 @@ function checkSessionEnd(s: GameSession): void {
       return;
     }
 
+    if (noValidMovesLeft && s.level.noRefill) {
+      if (s.swapCharges > 0) {
+        showToast('No moves left — use Swap or Restart!');
+      } else {
+        s.status = 'lost';
+        s.lostReason = 'stuck';
+        sfx.playLose();
+        renderModal();
+        return;
+      }
+    }
+
     if (s.movesLeft <= 0) {
       s.status = 'lost';
+      s.lostReason = 'moves';
       sfx.playLose();
       renderModal();
     }
@@ -805,6 +978,7 @@ function checkSessionEnd(s: GameSession): void {
   // Endless mode
   if (s.movesLeft <= 0) {
     s.status = 'lost';
+    s.lostReason = 'moves';
     s.isNewBest = s.score > progress.endlessHighScore;
     progress = applyEndlessScore(progress, s.score);
     saveProgress(progress);
@@ -843,6 +1017,18 @@ function updateHud(): void {
     movesBadgeEl.classList.toggle('moves-badge--low', s.movesLeft <= 3);
   }
 
+  if (targetQueueEl && s.mode === 'endless') {
+    const [cur = 10, next = 10, after = 10] = s.targetQueue;
+    targetQueueEl.innerHTML = `
+      <span class="target-queue__label">Target</span>
+      <span class="target-chip target-chip--active">${cur}</span>
+      <span>→</span>
+      <span class="target-chip">${next}</span>
+      <span>→</span>
+      <span class="target-chip">${after}</span>
+    `;
+  }
+
   if (objectiveBarEl) {
     if (s.mode === 'endless' || !s.level) {
       const nextBest = Math.max(progress.endlessHighScore, s.score);
@@ -859,6 +1045,44 @@ function updateHud(): void {
         objectiveBarEl.innerHTML = `
           <span class="score-pill">Score: <strong>${s.score} / ${obj.targetScore}</strong></span>
           <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+        `;
+      } else if (obj.type === 'clear_golden') {
+        const pct = Math.min(100, Math.round((s.goldenCleared / obj.targetCount) * 100));
+        objectiveBarEl.innerHTML = `
+          <div class="objective-items">
+            <span class="objective-chip">
+              <span class="color-dot" style="background:#fbbf24"></span>
+              Golden: <strong>${s.goldenCleared}/${obj.targetCount}</strong>
+            </span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="score-pill"><strong>${s.score}</strong> pts</span>
+        `;
+      } else if (obj.type === 'drop_keys') {
+        const pct = Math.min(100, Math.round((s.keysCollected / obj.targetCount) * 100));
+        objectiveBarEl.innerHTML = `
+          <div class="objective-items">
+            <span class="objective-chip">
+              <span class="color-dot" style="background:#fde047"></span>
+              Keys: <strong>${s.keysCollected}/${obj.targetCount}</strong>
+            </span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="score-pill"><strong>${s.score}</strong> pts</span>
+        `;
+      } else if (obj.type === 'clear_board') {
+        const total = s.level.gridSize * s.level.gridSize;
+        const left = countRemainingNumberTiles(s.grid);
+        const pct = Math.min(100, Math.round(((total - left) / total) * 100));
+        objectiveBarEl.innerHTML = `
+          <div class="objective-items">
+            <span class="objective-chip">
+              <span class="color-dot" style="background:#34d399"></span>
+              Tiles Left: <strong>${left}</strong>
+            </span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
+          <span class="score-pill"><strong>${s.score}</strong> pts</span>
         `;
       } else if (obj.type === 'clear_color') {
         const meta = COLOR_META[obj.colorId];
@@ -913,6 +1137,7 @@ function updateHud(): void {
 function updateSumBar(): void {
   if (!sumBarEl || !session) return;
   const s = session;
+  const targetSum = getActiveTargetSum(s);
 
   sumBarEl.className = 'sum-bar';
 
@@ -927,20 +1152,21 @@ function updateSumBar(): void {
 
   if (s.selection.path.length === 0) {
     sumBarEl.innerHTML = `
-      <span style="color:var(--text-muted)">Drag digits to sum 10, 20, or 30+</span>
+      <span style="color:var(--text-muted)">Drag digits to hit <strong>${targetSum}</strong>, <strong>${targetSum * 2}</strong>, or <strong>${targetSum * 3}+</strong></span>
       <span class="sum-badge">READY</span>
     `;
     return;
   }
 
   const values = getSelectionValues(s);
-  const info = classifyMove(values, s.selection.isLoop);
+  const info = classifyMove(values, s.selection.isLoop, targetSum);
 
   if (!info.valid) {
     const detail = values.length > 5 ? `${values.length} tiles` : values.join(' + ');
+    const need = targetSum - (info.sum % targetSum);
     sumBarEl.innerHTML = `
       <span>Sum: <strong>${info.sum}</strong> (${detail})</span>
-      <span class="sum-badge">NEED ${10 - (info.sum % 10)}</span>
+      <span class="sum-badge">NEED ${need}</span>
     `;
     return;
   }
@@ -1022,7 +1248,12 @@ function renderModal(): void {
     card.querySelector('[data-action="replay"]')?.addEventListener('click', () => restartCurrentSession());
     card.querySelector('[data-action="levels"]')?.addEventListener('click', () => navigate('levels'));
   } else {
-    const title = s.mode === 'endless' ? 'Run Over' : 'Out of Moves';
+    const title =
+      s.mode === 'endless'
+        ? 'Run Over'
+        : s.lostReason === 'stuck'
+          ? 'Stuck — No Moves Left'
+          : 'Out of Moves';
     card.innerHTML = `
       <h2 class="modal-title">${title}</h2>
       ${s.isNewBest ? '<span class="new-best-badge">New Best Score</span>' : ''}

@@ -1,17 +1,8 @@
-/** Valid tile digits (1 through 9). */
-export type Digit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+/** Valid tile digits (1 through 6) — forces 3-5 tile planning chains. */
+export type Digit = 1 | 2 | 3 | 4 | 5 | 6;
 
-/** Unique semantic color ID assigned 1:1 to each digit. */
-export type TileColorId =
-  | 'cyan'
-  | 'emerald'
-  | 'amber'
-  | 'orange'
-  | 'coral'
-  | 'rose'
-  | 'fuchsia'
-  | 'indigo'
-  | 'violet';
+/** Six maximally distinct semantic color IDs mapped 1:1 to digits 1..6. */
+export type TileColorId = 'cyan' | 'emerald' | 'amber' | 'orange' | 'rose' | 'violet';
 
 /** Power-up special piece types spawned by high-value chains. */
 export type SpecialPieceType = 'line_clear' | 'bomb';
@@ -19,14 +10,17 @@ export type SpecialPieceType = 'line_clear' | 'bomb';
 /** Orientation for a `line_clear` special piece. */
 export type LineOrientation = 'row' | 'col';
 
-/** Board obstacle types. */
-export type ObstacleType = 'ice' | 'stone';
+/** Board obstacle / special non-number item types. */
+export type ObstacleType = 'ice' | 'stone' | 'key';
 
 /** Supported gameplay modes. */
 export type GameMode = 'journey' | 'endless';
 
 /** Subtle ambient glow palette per chapter. */
 export type ChapterTheme = 'cyan' | 'emerald' | 'amber' | 'violet';
+
+/** Optional UI tag badge displayed on Journey level cards. */
+export type LevelTag = 'GOLDEN' | 'PUZZLE' | 'KEYS' | 'BOMB' | 'VAULT';
 
 /** Escalator classification tier for a valid move. */
 export type MoveTier = 'pair' | 'precision' | 'double_ten' | 'overdrive' | 'loop_burst';
@@ -40,15 +34,17 @@ export interface GridPos {
 /** Single tile placed on the game board. */
 export interface Tile {
   id: number;
-  /** `null` only for `stone` obstacles. */
+  /** `null` for non-numbered items (`stone` and `key`). */
   value: Digit | null;
-  /** `null` only for `stone` obstacles. */
+  /** `null` for non-numbered items (`stone` and `key`). */
   colorId: TileColorId | null;
   col: number;
   row: number;
   special?: SpecialPieceType;
   lineOrientation?: LineOrientation;
   obstacle?: ObstacleType;
+  /** Remaining moves before a numbered tile explodes into a stone block (-2 moves penalty). */
+  countdown?: number;
 }
 
 /** Live selection state for 4-directional Snake Path dragging. */
@@ -58,7 +54,7 @@ export interface SelectionState {
   loopAnchor?: GridPos;
 }
 
-/** Rule-of-10 Escalator classification result for a candidate move. */
+/** Escalator classification result for a candidate move against `targetSum`. */
 export interface MoveClassification {
   valid: boolean;
   sum: number;
@@ -78,14 +74,14 @@ export interface ColorTarget {
   targetCount: number;
 }
 
-/**
- * Discriminated union for level win conditions.
- * Replaces the inconsistent legacy GML schema where Level 4 omitted `objective_value`.
- */
+/** Discriminated union for Journey level win conditions. */
 export type LevelObjective =
   | { type: 'score'; targetScore: number }
   | { type: 'clear_color'; colorId: TileColorId; targetCount: number }
-  | { type: 'clear_multiple_colors'; targets: readonly ColorTarget[] };
+  | { type: 'clear_multiple_colors'; targets: readonly ColorTarget[] }
+  | { type: 'clear_golden'; targetCount: number }
+  | { type: 'drop_keys'; targetCount: number }
+  | { type: 'clear_board' };
 
 /** Obstacle placement definition inside a level config. */
 export interface ObstaclePlacement {
@@ -94,10 +90,18 @@ export interface ObstaclePlacement {
   row: number;
 }
 
+/** Initial countdown tile placement inside a level config. */
+export interface CountdownSpawn {
+  col: number;
+  row: number;
+  turns: number;
+}
+
 /** Complete configuration for a single playable Journey level. */
 export interface LevelConfig {
   id: number;
   name: string;
+  tag?: LevelTag;
   gridSize: number;
   moves: number;
   difficulty: 'easy' | 'medium' | 'hard';
@@ -106,7 +110,11 @@ export interface LevelConfig {
   theme: ChapterTheme;
   initialSwaps: number;
   allowedSpecialPieces: readonly SpecialPieceType[];
+  noRefill?: boolean;
+  seed?: number;
+  goldenCells?: readonly GridPos[];
   obstacles?: readonly ObstaclePlacement[];
+  countdownSpawns?: readonly CountdownSpawn[];
 }
 
 /** Current lifecycle state of a game session. */

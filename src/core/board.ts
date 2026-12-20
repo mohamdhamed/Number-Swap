@@ -1,6 +1,7 @@
 import { DIGIT_PALETTE } from './palette';
 import { classifyMove, isOrthogonalAdjacent, posEquals } from './rules';
 import type {
+  CountdownSpawn,
   Digit,
   GridPos,
   LineOrientation,
@@ -41,6 +42,11 @@ export interface MoveResolution {
   clearedTiles: Tile[];
   thawedPositions: GridPos[];
   shatteredStones: GridPos[];
+  clearedGoldenCells: GridPos[];
+  collectedKeys: GridPos[];
+  defusedCountdowns: GridPos[];
+  expiredCountdowns: GridPos[];
+  countdownPenaltyMoves: number;
   spawnedSpecial?: {
     pos: GridPos;
     type: SpecialPieceType;
@@ -48,18 +54,37 @@ export interface MoveResolution {
   };
   detonationWaves: DetonationWave[];
   colorsClearedDelta: Partial<Record<TileColorId, number>>;
-  /** Total score earned including +10 bonus for each extra tile cleared by blasts/loops/stones. */
+  /** Total score earned including extra-tile, golden-cell, key, and defuse bonuses. */
   totalScore: number;
   falls: TileMoveAnimationMeta[];
   didShuffle: boolean;
+  /** True on `noRefill` puzzle boards when tiles remain but no valid move exists. */
+  noValidMovesLeft: boolean;
 }
 
 export interface ResolveMoveOptions {
   difficulty: Difficulty;
   nextTileId: number;
+  targetSum?: number;
+  noRefill?: boolean;
+  goldenCells?: Set<string>;
   spawnIceChance?: number;
+  spawnCountdownTurns?: number;
   allowedSpecialPieces?: readonly SpecialPieceType[];
   rng?: () => number;
+}
+
+export interface CollectKeysOptions {
+  difficulty: Difficulty;
+  nextTileId: number;
+  noRefill?: boolean;
+  rng?: () => number;
+}
+
+export interface CollectKeysResult {
+  collectedPositions: GridPos[];
+  falls: TileMoveAnimationMeta[];
+  nextTileId: number;
 }
 
 const ORTHOGONAL_DIRS: readonly GridPos[] = [
@@ -70,18 +95,59 @@ const ORTHOGONAL_DIRS: readonly GridPos[] = [
 ];
 
 const EXTRA_TILE_BONUS = 10;
+const DEFUSE_BONUS = 25;
+const KEY_COLLECT_BONUS = 40;
 const MAX_ENDLESS_ICE = 4;
+const MAX_ACTIVE_COUNTDOWNS = 2;
 
-/** Weighted digit tables tuned so harder modes reduce free `5` pairs and reward longer chains. */
+const ENDLESS_TARGETS: readonly number[] = [9, 10, 11, 12, 13, 14, 15];
+
+/** Weighted digit tables for 1..6 tuned so harder modes reduce `5` and encourage 3–5 tile paths. */
 const DIGIT_WEIGHTS: Readonly<Record<Difficulty, readonly number[]>> = {
-  // Digits:     1,  2,  3,  4,  5,  6,  7,  8,  9
-  easy: [10, 12, 13, 13, 14, 12, 10, 8, 8],
-  medium: [12, 13, 13, 12, 9, 11, 11, 10, 9],
-  hard: [14, 14, 13, 11, 6, 10, 11, 11, 10],
+  // Digits:  1,  2,  3,  4,  5,  6
+  easy: [14, 16, 17, 18, 16, 19],
+  medium: [17, 18, 18, 17, 11, 19],
+  hard: [19, 19, 19, 16, 8, 19],
 };
 
-function posKey(col: number, row: number): string {
+/** Exact-10 digit combinations using only digits 1..6, grouped by chunk length (2..4). */
+const EXACT_TEN_CHUNKS: Readonly<Record<2 | 3 | 4, readonly (readonly Digit[])[]>> = {
+  2: [
+    [4, 6],
+    [5, 5],
+  ],
+  3: [
+    [1, 3, 6],
+    [1, 4, 5],
+    [2, 2, 6],
+    [2, 3, 5],
+    [2, 4, 4],
+    [3, 3, 4],
+  ],
+  4: [
+    [1, 1, 2, 6],
+    [1, 1, 3, 5],
+    [1, 1, 4, 4],
+    [1, 2, 2, 5],
+    [1, 2, 3, 4],
+    [2, 2, 2, 4],
+    [2, 2, 3, 3],
+  ],
+};
+
+export function posKey(col: number, row: number): string {
   return `${col},${row}`;
+}
+
+/** Deterministic Mulberry32 PRNG for solvable seeded puzzle boards. */
+export function createSeededRng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 function isInBounds(grid: BoardGrid, col: number, row: number): boolean {
@@ -90,7 +156,7 @@ function isInBounds(grid: BoardGrid, col: number, row: number): boolean {
   return row >= 0 && row < height && col >= 0 && col < width;
 }
 
-/** Pick a digit (1..9) using difficulty-tuned weights. */
+/** Pick a digit (1..6) using difficulty-tuned weights. */
 export function pickSmartDigit(difficulty: Difficulty, rng: () => number = Math.random): Digit {
   const weights = DIGIT_WEIGHTS[difficulty];
   let totalWeight = 0;
@@ -106,7 +172,7 @@ export function pickSmartDigit(difficulty: Difficulty, rng: () => number = Math.
       return (i + 1) as Digit;
     }
   }
-  return 5;
+  return 3;
 }
 
 /** Safely fetch a tile at `pos`. */
@@ -136,7 +202,12 @@ export function createNumberTile(
   col: number,
   row: number,
   value: Digit,
-  options?: { obstacle?: 'ice'; special?: SpecialPieceType; lineOrientation?: LineOrientation },
+  options?: {
+    obstacle?: 'ice';
+    special?: SpecialPieceType;
+    lineOrientation?: LineOrientation;
+    countdown?: number;
+  },
 ): Tile {
   const tile: Tile = {
     id,
@@ -154,6 +225,9 @@ export function createNumberTile(
   if (options?.lineOrientation) {
     tile.lineOrientation = options.lineOrientation;
   }
+  if (options?.countdown !== undefined) {
+    tile.countdown = options.countdown;
+  }
   return tile;
 }
 
@@ -169,26 +243,63 @@ export function createStoneTile(id: number, col: number, row: number): Tile {
   };
 }
 
-/** Return true if a tile can be dragged or swapped by the player. */
+/** Create an unselectable, blast-immune Key tile that can be swapped and drops with gravity. */
+export function createKeyTile(id: number, col: number, row: number): Tile {
+  return {
+    id,
+    value: null,
+    colorId: null,
+    col,
+    row,
+    obstacle: 'key',
+  };
+}
+
+/** Return true if a tile can be dragged as part of a number chain. */
 export function isSelectableTile(tile: Tile | null): tile is Tile & { value: Digit; colorId: TileColorId } {
-  return tile !== null && tile.obstacle !== 'stone' && tile.value !== null && tile.colorId !== null;
+  return (
+    tile !== null &&
+    tile.obstacle !== 'stone' &&
+    tile.obstacle !== 'key' &&
+    tile.value !== null &&
+    tile.colorId !== null
+  );
+}
+
+/** Return true if a tile can be picked/exchanged using Tactical Swap (numbers and keys). */
+export function isSwappableTile(tile: Tile | null): tile is Tile {
+  return tile !== null && tile.obstacle !== 'stone';
+}
+
+/** Count remaining numbered tiles on the board (used by `clear_board` puzzles). */
+export function countRemainingNumberTiles(grid: BoardGrid): number {
+  let count = 0;
+  for (const row of grid) {
+    for (const tile of row) {
+      if (isSelectableTile(tile)) {
+        count++;
+      }
+    }
+  }
+  return count;
 }
 
 /**
- * Bounded orthogonal DFS checking whether at least one valid move (length 2..4, sum % 10 === 0)
+ * Bounded orthogonal DFS checking whether at least one valid move (length 2..5, sum % targetSum === 0)
  * exists on the board.
  */
-export function hasValidMove(grid: BoardGrid): boolean {
+export function hasValidMove(grid: BoardGrid, targetSum = 10): boolean {
+  if (targetSum <= 0) return false;
+
   const height = grid.length;
   const width = grid[0]?.length ?? 0;
-
   const visited = new Set<string>();
 
   function dfs(col: number, row: number, depth: number, sum: number): boolean {
-    if (depth >= 2 && sum > 0 && sum % 10 === 0) {
+    if (depth >= 2 && sum > 0 && sum % targetSum === 0) {
       return true;
     }
-    if (depth >= 4) {
+    if (depth >= 5) {
       return false;
     }
 
@@ -231,10 +342,51 @@ export function hasValidMove(grid: BoardGrid): boolean {
 }
 
 /**
- * Reshuffle digits of all non-stone tiles until at least one valid move exists.
- * Falls back to placing a guaranteed complementary pair summing to 10 on adjacent non-stone tiles.
+ * Pick an achievable Endless target from `[9, 10, 11, 12, 13, 14, 15]`,
+ * preferring one different from `excludeTarget`.
  */
-export function shuffleBoard(grid: BoardGrid, rng: () => number = Math.random): boolean {
+export function pickEndlessTarget(
+  grid: BoardGrid,
+  excludeTarget?: number,
+  rng: () => number = Math.random,
+): number {
+  const candidates = [...ENDLESS_TARGETS];
+  // Fisher-Yates shuffle candidates.
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const a = candidates[i];
+    const b = candidates[j];
+    if (a !== undefined && b !== undefined) {
+      candidates[i] = b;
+      candidates[j] = a;
+    }
+  }
+
+  const preferred = candidates.filter((t) => t !== excludeTarget);
+  for (const target of preferred) {
+    if (hasValidMove(grid, target)) {
+      return target;
+    }
+  }
+
+  for (const target of candidates) {
+    if (hasValidMove(grid, target)) {
+      return target;
+    }
+  }
+
+  return 10;
+}
+
+/**
+ * Reshuffle digits of all selectable tiles until a valid move exists for `targetSum`.
+ * Falls back to placing a valid 2- or 3-tile chain summing to `targetSum`.
+ */
+export function shuffleBoard(
+  grid: BoardGrid,
+  rng: () => number = Math.random,
+  targetSum = 10,
+): boolean {
   const selectable: Array<Tile & { value: Digit; colorId: TileColorId }> = [];
   for (const row of grid) {
     for (const tile of row) {
@@ -269,20 +421,43 @@ export function shuffleBoard(grid: BoardGrid, rng: () => number = Math.random): 
       }
     }
 
-    if (hasValidMove(grid)) {
+    if (hasValidMove(grid, targetSum)) {
       return true;
     }
   }
 
-  // Deterministic fallback: force two orthogonally adjacent selectable tiles to sum to 10.
+  // Deterministic fallback: force 2 adjacent tiles to sum to 10 (or 3 tiles for larger targetSum).
   for (const a of selectable) {
     for (const dir of ORTHOGONAL_DIRS) {
       const b = getTile(grid, { col: a.col + dir.col, row: a.row + dir.row });
-      if (isSelectableTile(b)) {
-        const complement = (10 - a.value) as Digit;
-        if (complement >= 1 && complement <= 9) {
-          b.value = complement;
-          b.colorId = DIGIT_PALETTE[complement];
+      if (!isSelectableTile(b)) continue;
+
+      if (targetSum >= 7 && targetSum <= 12) {
+        const halfA = Math.min(6, Math.max(1, Math.floor(targetSum / 2))) as Digit;
+        const halfB = (targetSum - halfA) as Digit;
+        if (halfB >= 1 && halfB <= 6) {
+          a.value = halfA;
+          a.colorId = DIGIT_PALETTE[halfA];
+          b.value = halfB;
+          b.colorId = DIGIT_PALETTE[halfB];
+          return true;
+        }
+      }
+
+      // Larger target (e.g. 13..15): try extending to a 3rd adjacent tile.
+      for (const dir2 of ORTHOGONAL_DIRS) {
+        const c = getTile(grid, { col: b.col + dir2.col, row: b.row + dir2.row });
+        if (!isSelectableTile(c) || posEquals(c, a)) continue;
+        const v1 = Math.min(6, Math.max(1, Math.floor(targetSum / 3))) as Digit;
+        const v2 = Math.min(6, Math.max(1, Math.floor((targetSum - v1) / 2))) as Digit;
+        const v3 = (targetSum - v1 - v2) as Digit;
+        if (v3 >= 1 && v3 <= 6) {
+          a.value = v1;
+          a.colorId = DIGIT_PALETTE[v1];
+          b.value = v2;
+          b.colorId = DIGIT_PALETTE[v2];
+          c.value = v3;
+          c.colorId = DIGIT_PALETTE[v3];
           return true;
         }
       }
@@ -292,17 +467,22 @@ export function shuffleBoard(grid: BoardGrid, rng: () => number = Math.random): 
   return false;
 }
 
-/** Create a new playable grid with optional obstacle placements, guaranteed to have a valid move. */
+/** Create a new playable grid with optional obstacle and countdown placements. */
 export function createBoard(
   gridSize: number,
   difficulty: Difficulty,
   obstacles: readonly ObstaclePlacement[] = [],
   rng: () => number = Math.random,
   startingTileId = 1,
+  countdownSpawns: readonly CountdownSpawn[] = [],
 ): { grid: BoardGrid; nextTileId: number } {
   const obstacleMap = new Map<string, ObstaclePlacement['type']>();
   for (const obs of obstacles) {
     obstacleMap.set(posKey(obs.col, obs.row), obs.type);
+  }
+  const countdownMap = new Map<string, number>();
+  for (const cs of countdownSpawns) {
+    countdownMap.set(posKey(cs.col, cs.row), cs.turns);
   }
 
   let nextTileId = startingTileId;
@@ -311,21 +491,110 @@ export function createBoard(
   for (let row = 0; row < gridSize; row++) {
     const rowTiles: (Tile | null)[] = [];
     for (let col = 0; col < gridSize; col++) {
-      const obstacle = obstacleMap.get(posKey(col, row));
+      const key = posKey(col, row);
+      const obstacle = obstacleMap.get(key);
       if (obstacle === 'stone') {
         rowTiles.push(createStoneTile(nextTileId++, col, row));
+      } else if (obstacle === 'key') {
+        rowTiles.push(createKeyTile(nextTileId++, col, row));
       } else {
         const digit = pickSmartDigit(difficulty, rng);
+        const countdown = countdownMap.get(key);
         rowTiles.push(
-          createNumberTile(nextTileId++, col, row, digit, obstacle === 'ice' ? { obstacle: 'ice' } : undefined),
+          createNumberTile(nextTileId++, col, row, digit, {
+            ...(obstacle === 'ice' ? { obstacle: 'ice' as const } : {}),
+            ...(countdown !== undefined ? { countdown } : {}),
+          }),
         );
       }
     }
     grid.push(rowTiles);
   }
 
-  if (!hasValidMove(grid)) {
-    shuffleBoard(grid, rng);
+  if (!hasValidMove(grid, 10)) {
+    shuffleBoard(grid, rng, 10);
+  }
+
+  return { grid, nextTileId };
+}
+
+/**
+ * Deterministically generate a 100% solvable `noRefill` Clear-the-Board puzzle.
+ * Walks a serpentine Hamiltonian path and partitions all `gridSize^2` cells into
+ * exact-10 chunks of lengths `2..4` using digits `1..6`.
+ */
+export function createSolvableClearBoard(
+  gridSize: number,
+  seed: number,
+  icePositions: readonly GridPos[] = [],
+  startingTileId = 1,
+): { grid: BoardGrid; nextTileId: number } {
+  const rng = createSeededRng(seed);
+  const path: GridPos[] = [];
+  for (let row = 0; row < gridSize; row++) {
+    if (row % 2 === 0) {
+      for (let col = 0; col < gridSize; col++) {
+        path.push({ col, row });
+      }
+    } else {
+      for (let col = gridSize - 1; col >= 0; col--) {
+        path.push({ col, row });
+      }
+    }
+  }
+
+  const iceSet = new Set<string>(icePositions.map((p) => posKey(p.col, p.row)));
+  const grid: BoardGrid = Array.from({ length: gridSize }, () =>
+    Array.from({ length: gridSize }, () => null),
+  );
+
+  let nextTileId = startingTileId;
+  let index = 0;
+
+  while (index < path.length) {
+    const remaining = path.length - index;
+    let chunkLen: 2 | 3 | 4;
+
+    if (remaining <= 4) {
+      chunkLen = remaining as 2 | 3 | 4;
+    } else if (remaining === 5) {
+      chunkLen = rng() < 0.5 ? 3 : 2;
+    } else if (remaining === 6) {
+      chunkLen = rng() < 0.6 ? 3 : 4;
+    } else {
+      const roll = rng();
+      if (roll < 0.45) chunkLen = 3;
+      else if (roll < 0.85) chunkLen = 4;
+      else chunkLen = 2;
+    }
+
+    const combos = EXACT_TEN_CHUNKS[chunkLen];
+    const combo = combos[Math.floor(rng() * combos.length)] ?? combos[0];
+    const shuffledCombo: Digit[] = combo ? [...combo] : [];
+
+    for (let i = shuffledCombo.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      const a = shuffledCombo[i];
+      const b = shuffledCombo[j];
+      if (a !== undefined && b !== undefined) {
+        shuffledCombo[i] = b;
+        shuffledCombo[j] = a;
+      }
+    }
+
+    for (let offset = 0; offset < chunkLen; offset++) {
+      const pos = path[index + offset];
+      const digit = shuffledCombo[offset] ?? 5;
+      if (!pos) continue;
+      const isIce = iceSet.has(posKey(pos.col, pos.row));
+      setTile(
+        grid,
+        pos,
+        createNumberTile(nextTileId++, pos.col, pos.row, digit, isIce ? { obstacle: 'ice' } : undefined),
+      );
+    }
+
+    index += chunkLen;
   }
 
   return { grid, nextTileId };
@@ -338,10 +607,10 @@ export function canSwapTiles(grid: BoardGrid, a: GridPos, b: GridPos): boolean {
   }
   const tileA = getTile(grid, a);
   const tileB = getTile(grid, b);
-  return isSelectableTile(tileA) && isSelectableTile(tileB);
+  return isSwappableTile(tileA) && isSwappableTile(tileB);
 }
 
-/** Swap two orthogonally adjacent non-stone tiles and update their coordinates. */
+/** Swap two orthogonally adjacent swappable tiles (numbers and/or keys). */
 export function executeTacticalSwap(grid: BoardGrid, a: GridPos, b: GridPos): boolean {
   if (!canSwapTiles(grid, a, b)) {
     return false;
@@ -357,11 +626,169 @@ export function executeTacticalSwap(grid: BoardGrid, a: GridPos, b: GridPos): bo
   return true;
 }
 
+function compactAndRefill(
+  grid: BoardGrid,
+  options: {
+    difficulty: Difficulty;
+    nextTileId: number;
+    noRefill: boolean;
+    spawnIceChance: number;
+    spawnCountdownTurns?: number;
+    rng: () => number;
+  },
+): { falls: TileMoveAnimationMeta[]; nextTileId: number; spawnedIds: Set<number> } {
+  const falls: TileMoveAnimationMeta[] = [];
+  const spawnedIds = new Set<number>();
+  const height = grid.length;
+  const width = grid[0]?.length ?? 0;
+  let nextTileId = options.nextTileId;
+  let iceCount = countIceTiles(grid);
+  let activeCountdowns = countCountdownTiles(grid);
+  let countdownToSpawn =
+    !options.noRefill &&
+    options.spawnCountdownTurns !== undefined &&
+    options.spawnCountdownTurns > 0 &&
+    activeCountdowns < MAX_ACTIVE_COUNTDOWNS;
+
+  for (let col = 0; col < width; col++) {
+    let writeRow = height - 1;
+    for (let readRow = height - 1; readRow >= 0; readRow--) {
+      const tile = grid[readRow]?.[col] ?? null;
+      if (tile !== null) {
+        if (writeRow !== readRow) {
+          setTile(grid, { col, row: writeRow }, tile);
+          setTile(grid, { col, row: readRow }, null);
+          falls.push({
+            tileId: tile.id,
+            fromRow: readRow,
+            toRow: writeRow,
+            col,
+            isNew: false,
+          });
+        }
+        writeRow--;
+      }
+    }
+
+    if (options.noRefill) {
+      continue;
+    }
+
+    const emptyCount = writeRow + 1;
+    for (let row = writeRow; row >= 0; row--) {
+      let countdown: number | undefined;
+      if (countdownToSpawn && activeCountdowns < MAX_ACTIVE_COUNTDOWNS) {
+        countdown = options.spawnCountdownTurns;
+        activeCountdowns++;
+        countdownToSpawn = false;
+      }
+
+      const shouldSpawnIce =
+        countdown === undefined &&
+        options.spawnIceChance > 0 &&
+        iceCount < MAX_ENDLESS_ICE &&
+        options.rng() < options.spawnIceChance;
+      if (shouldSpawnIce) {
+        iceCount++;
+      }
+
+      const digit = pickSmartDigit(options.difficulty, options.rng);
+      const newTile = createNumberTile(nextTileId++, col, row, digit, {
+        ...(shouldSpawnIce ? { obstacle: 'ice' as const } : {}),
+        ...(countdown !== undefined ? { countdown } : {}),
+      });
+      setTile(grid, { col, row }, newTile);
+      spawnedIds.add(newTile.id);
+      falls.push({
+        tileId: newTile.id,
+        fromRow: row - emptyCount - 0.5,
+        toRow: row,
+        col,
+        isNew: true,
+      });
+    }
+  }
+
+  return { falls, nextTileId, spawnedIds };
+}
+
+/**
+ * Collect any `'key'` tiles resting on the bottom row, compacting/refilling repeatedly
+ * in case another key drops straight onto the bottom row.
+ */
+export function collectBottomRowKeys(
+  grid: BoardGrid,
+  options: CollectKeysOptions,
+): CollectKeysResult {
+  const height = grid.length;
+  const width = grid[0]?.length ?? 0;
+  const bottomRow = height - 1;
+  const collectedPositions: GridPos[] = [];
+  const allFalls: TileMoveAnimationMeta[] = [];
+  let nextTileId = options.nextTileId;
+  const rng = options.rng ?? Math.random;
+
+  if (bottomRow < 0) {
+    return { collectedPositions, falls: allFalls, nextTileId };
+  }
+
+  while (true) {
+    const found: GridPos[] = [];
+    for (let col = 0; col < width; col++) {
+      const tile = grid[bottomRow]?.[col] ?? null;
+      if (tile?.obstacle === 'key') {
+        found.push({ col, row: bottomRow });
+      }
+    }
+
+    if (found.length === 0) {
+      break;
+    }
+
+    for (const pos of found) {
+      setTile(grid, pos, null);
+      collectedPositions.push(pos);
+    }
+
+    const step = compactAndRefill(grid, {
+      difficulty: options.difficulty,
+      nextTileId,
+      noRefill: options.noRefill ?? false,
+      spawnIceChance: 0,
+      rng,
+    });
+    nextTileId = step.nextTileId;
+    allFalls.push(...step.falls);
+  }
+
+  return { collectedPositions, falls: allFalls, nextTileId };
+}
+
+/** Convenience wrapper used right after Tactical Swap in case a Key was swapped to the bottom row. */
+export function collectKeysAfterSwap(
+  grid: BoardGrid,
+  options: CollectKeysOptions,
+): CollectKeysResult {
+  return collectBottomRowKeys(grid, options);
+}
+
 function countIceTiles(grid: BoardGrid): number {
   let count = 0;
   for (const row of grid) {
     for (const tile of row) {
       if (tile?.obstacle === 'ice') {
+        count++;
+      }
+    }
+  }
+  return count;
+}
+
+function countCountdownTiles(grid: BoardGrid): number {
+  let count = 0;
+  for (const row of grid) {
+    for (const tile of row) {
+      if (tile && tile.countdown !== undefined) {
         count++;
       }
     }
@@ -401,12 +828,15 @@ function getSpecialTargets(grid: BoardGrid, tile: Tile): GridPos[] {
 
 /**
  * Resolve a player selection against `grid`:
- * 1. Validate path and classify move via the Rule-of-10 Escalator.
- * 2. Collect path clears/thaws, optional Loop Burst clears, BFS special-piece chain waves, and stone shatters.
- * 3. Snapshot all cleared tiles and compute `colorsClearedDelta` BEFORE deleting from `grid`.
- * 4. Spawn any earned special piece at the last dragged cell.
- * 5. Apply gravity compaction and spawn top refills (recording animation metadata).
- * 6. Detect deadlock and auto-shuffle if needed.
+ * 1. Validate path and classify move relative to `targetSum` (default 10).
+ * 2. Collect path clears/thaws, Loop Burst clears, BFS special chains, and adjacent stone shatters.
+ *    Keys are completely immune to clears/blasts.
+ * 3. Snapshot cleared tiles, `colorsClearedDelta`, `clearedGoldenCells`, and `defusedCountdowns`.
+ * 4. Spawn any earned special piece allowed by `allowedSpecialPieces`.
+ * 5. Compact gravity (+ top refills unless `noRefill`).
+ * 6. Collect any keys reaching the bottom row.
+ * 7. Tick surviving countdown tiles (expiring any <= 0 into stone with -2 moves penalty).
+ * 8. Shuffle on deadlock (normal mode) or set `noValidMovesLeft` (`noRefill` puzzle mode).
  */
 export function resolveMove(
   grid: BoardGrid,
@@ -415,6 +845,8 @@ export function resolveMove(
 ): { resolution: MoveResolution | null; nextTileId: number } {
   const { path, isLoop, loopAnchor } = selection;
   const rng = options.rng ?? Math.random;
+  const targetSum = options.targetSum ?? 10;
+  const noRefill = options.noRefill ?? false;
   let nextTileId = options.nextTileId;
 
   if (path.length < 2) {
@@ -436,7 +868,7 @@ export function resolveMove(
     values.push(tile.value);
   }
 
-  const classification = classifyMove(values, isLoop);
+  const classification = classifyMove(values, isLoop, targetSum);
   if (!classification.valid) {
     return { resolution: null, nextTileId };
   }
@@ -450,16 +882,14 @@ export function resolveMove(
 
   const markHit = (pos: GridPos, fromSpecial: boolean): boolean => {
     const tile = getTile(grid, pos);
-    if (!tile) return false;
+    if (!tile || tile.obstacle === 'key') return false;
     const key = posKey(pos.col, pos.row);
 
     if (tile.obstacle === 'stone') {
-      if (fromSpecial) {
-        if (!stoneShatterSet.has(key)) {
-          stoneShatterSet.add(key);
-          clearSet.add(key);
-          return true;
-        }
+      if (fromSpecial && !stoneShatterSet.has(key)) {
+        stoneShatterSet.add(key);
+        clearSet.add(key);
+        return true;
       }
       return false;
     }
@@ -490,7 +920,7 @@ export function resolveMove(
     markHit(pos, false);
   }
 
-  // 2. Closed Loop Burst: hit every non-stone tile matching loopAnchor's digit.
+  // 2. Closed Loop Burst: hit every selectable tile matching loopAnchor's digit.
   if (isLoop && loopAnchor) {
     const anchorTile = getTile(grid, loopAnchor);
     if (isSelectableTile(anchorTile)) {
@@ -501,7 +931,7 @@ export function resolveMove(
         if (!row) continue;
         for (let c = 0; c < row.length; c++) {
           const tile = row[c];
-          if (tile && tile.obstacle !== 'stone' && tile.value === targetDigit) {
+          if (tile && tile.obstacle !== 'stone' && tile.obstacle !== 'key' && tile.value === targetDigit) {
             const p = { col: c, row: r };
             if (markHit(p, false)) {
               loopCleared.push(p);
@@ -518,7 +948,7 @@ export function resolveMove(
     }
   }
 
-  // 3. BFS chain detonations for special pieces.
+  // 3. BFS chain detonations for special pieces (keys are immune).
   let queueIndex = 0;
   while (queueIndex < blastQueue.length) {
     const item = blastQueue[queueIndex++];
@@ -530,7 +960,7 @@ export function resolveMove(
     const targets = getSpecialTargets(grid, sourceTile);
     for (const target of targets) {
       const targetTile = getTile(grid, target);
-      if (!targetTile) continue;
+      if (!targetTile || targetTile.obstacle === 'key') continue;
       const tKey = posKey(target.col, target.row);
       const alreadyQueued = detonatedKeys.has(tKey);
 
@@ -576,7 +1006,7 @@ export function resolveMove(
   const snapshotClearedKeys = Array.from(clearSet);
   for (const key of snapshotClearedKeys) {
     const tile = findByKey(grid, key);
-    if (!tile || tile.obstacle === 'stone') continue;
+    if (!tile || tile.obstacle === 'stone' || tile.obstacle === 'key') continue;
 
     for (const dir of ORTHOGONAL_DIRS) {
       const np = { col: tile.col + dir.col, row: tile.row + dir.row };
@@ -591,20 +1021,32 @@ export function resolveMove(
     }
   }
 
-  // 5. Snapshot cleared tiles & colorsClearedDelta BEFORE mutating grid.
+  // 5. Snapshot cleared tiles, colorsClearedDelta, golden clears, and defused countdowns BEFORE deletion.
   const clearedTiles: Tile[] = [];
   const colorsClearedDelta: Partial<Record<TileColorId, number>> = {};
+  const clearedGoldenCells: GridPos[] = [];
+  const defusedCountdowns: GridPos[] = [];
 
   for (const key of clearSet) {
     const tile = findByKey(grid, key);
     if (!tile) continue;
     clearedTiles.push({ ...tile });
+
     if (tile.colorId !== null) {
       colorsClearedDelta[tile.colorId] = (colorsClearedDelta[tile.colorId] ?? 0) + 1;
+
+      if (options.goldenCells?.has(key)) {
+        options.goldenCells.delete(key);
+        clearedGoldenCells.push({ col: tile.col, row: tile.row });
+      }
+    }
+
+    if (tile.countdown !== undefined) {
+      defusedCountdowns.push({ col: tile.col, row: tile.row });
     }
   }
 
-  // Thaw ice tiles (keep tile on board, do NOT count as cleared).
+  // Thaw ice tiles (keep tile on board, do NOT count as cleared or golden cleared).
   const thawedPositions: GridPos[] = [];
   for (const key of thawSet) {
     const tile = findByKey(grid, key);
@@ -671,68 +1113,66 @@ export function resolveMove(
     }
   }
 
-  // Bonus score for extra tiles cleared beyond the original path tiles.
-  const extraClearedCount = Math.max(0, clearedTiles.length - path.length);
-  const totalScore = classification.score + extraClearedCount * EXTRA_TILE_BONUS;
+  // 8. Gravity compaction + top refills (skipped when noRefill is true).
+  const firstCompact = compactAndRefill(grid, {
+    difficulty: options.difficulty,
+    nextTileId,
+    noRefill,
+    spawnIceChance: options.spawnIceChance ?? 0,
+    ...(options.spawnCountdownTurns !== undefined
+      ? { spawnCountdownTurns: options.spawnCountdownTurns }
+      : {}),
+    rng,
+  });
+  nextTileId = firstCompact.nextTileId;
+  const falls: TileMoveAnimationMeta[] = [...firstCompact.falls];
 
-  // 8. Gravity compaction + top refills.
-  const falls: TileMoveAnimationMeta[] = [];
-  const height = grid.length;
-  const width = grid[0]?.length ?? 0;
-  let iceCount = countIceTiles(grid);
-  const spawnIceChance = options.spawnIceChance ?? 0;
+  // 9. Collect any keys resting on the bottom row.
+  const keyResult = collectBottomRowKeys(grid, {
+    difficulty: options.difficulty,
+    nextTileId,
+    noRefill,
+    rng,
+  });
+  nextTileId = keyResult.nextTileId;
+  falls.push(...keyResult.falls);
 
-  for (let col = 0; col < width; col++) {
-    let writeRow = height - 1;
-    for (let readRow = height - 1; readRow >= 0; readRow--) {
-      const tile = grid[readRow]?.[col] ?? null;
-      if (tile !== null) {
-        if (writeRow !== readRow) {
-          setTile(grid, { col, row: writeRow }, tile);
-          setTile(grid, { col, row: readRow }, null);
-          falls.push({
-            tileId: tile.id,
-            fromRow: readRow,
-            toRow: writeRow,
-            col,
-            isNew: false,
-          });
-        }
-        writeRow--;
+  // 10. Tick all surviving countdown tiles (skipping newly spawned ones from this turn).
+  const expiredCountdowns: GridPos[] = [];
+  for (const row of grid) {
+    for (const tile of row) {
+      if (!tile || tile.countdown === undefined || firstCompact.spawnedIds.has(tile.id)) {
+        continue;
       }
-    }
-
-    const emptyCount = writeRow + 1;
-    for (let row = writeRow; row >= 0; row--) {
-      const shouldSpawnIce =
-        spawnIceChance > 0 && iceCount < MAX_ENDLESS_ICE && rng() < spawnIceChance;
-      if (shouldSpawnIce) {
-        iceCount++;
+      tile.countdown -= 1;
+      if (tile.countdown <= 0) {
+        tile.value = null;
+        tile.colorId = null;
+        tile.obstacle = 'stone';
+        delete tile.countdown;
+        delete tile.special;
+        delete tile.lineOrientation;
+        expiredCountdowns.push({ col: tile.col, row: tile.row });
       }
-
-      const digit = pickSmartDigit(options.difficulty, rng);
-      const newTile = createNumberTile(
-        nextTileId++,
-        col,
-        row,
-        digit,
-        shouldSpawnIce ? { obstacle: 'ice' } : undefined,
-      );
-      setTile(grid, { col, row }, newTile);
-      falls.push({
-        tileId: newTile.id,
-        fromRow: row - emptyCount - 0.5,
-        toRow: row,
-        col,
-        isNew: true,
-      });
     }
   }
+  const countdownPenaltyMoves = expiredCountdowns.length * 2;
 
-  // 9. Deadlock detection & auto-shuffle.
+  // Score calculation.
+  const extraClearedCount = Math.max(0, clearedTiles.length - path.length);
+  const totalScore =
+    classification.score +
+    extraClearedCount * EXTRA_TILE_BONUS +
+    defusedCountdowns.length * DEFUSE_BONUS +
+    keyResult.collectedPositions.length * KEY_COLLECT_BONUS;
+
+  // 11. Deadlock check: auto-shuffle only on refilling boards.
   let didShuffle = false;
-  if (!hasValidMove(grid)) {
-    didShuffle = shuffleBoard(grid, rng);
+  let noValidMovesLeft = false;
+  if (noRefill) {
+    noValidMovesLeft = countRemainingNumberTiles(grid) > 0 && !hasValidMove(grid, targetSum);
+  } else if (!hasValidMove(grid, targetSum)) {
+    didShuffle = shuffleBoard(grid, rng, targetSum);
   }
 
   return {
@@ -741,12 +1181,18 @@ export function resolveMove(
       clearedTiles,
       thawedPositions,
       shatteredStones,
+      clearedGoldenCells,
+      collectedKeys: keyResult.collectedPositions,
+      defusedCountdowns,
+      expiredCountdowns,
+      countdownPenaltyMoves,
       ...(spawnedSpecial ? { spawnedSpecial } : {}),
       detonationWaves,
       colorsClearedDelta,
       totalScore,
       falls,
       didShuffle,
+      noValidMovesLeft,
     },
     nextTileId,
   };
