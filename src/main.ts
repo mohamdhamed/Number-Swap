@@ -7,11 +7,13 @@ import {
   createSolvableClearBoard,
   executeTacticalSwap,
   getTile,
+  hasValidMove,
   isSelectableTile,
   isSwappableTile,
   pickEndlessTarget,
   posKey,
   resolveMove,
+  shuffleBoard,
   type BoardGrid,
   type Difficulty,
 } from './core/board';
@@ -804,13 +806,20 @@ function handleDragEnd(): void {
   }
 
   // Moves calculation including countdown expiration penalties.
+  let shuffledForNextTarget = false;
   if (current.mode === 'endless') {
     current.movesLeft = Math.max(
       0,
       current.movesLeft - 1 + resolution.classification.endlessMoveBonus - resolution.countdownPenaltyMoves,
     );
-    // Advance Target Queue.
+    // Advance Target Queue and guarantee the new active target is achievable.
     current.targetQueue.shift();
+    const nextActiveTarget = current.targetQueue[0] ?? 10;
+    if (!hasValidMove(current.grid, nextActiveTarget)) {
+      if (shuffleBoard(current.grid, Math.random, nextActiveTarget)) {
+        shuffledForNextTarget = true;
+      }
+    }
     const lastQueued = current.targetQueue[current.targetQueue.length - 1];
     current.targetQueue.push(pickEndlessTarget(current.grid, lastQueued));
     setTheme(getSessionTheme(current));
@@ -855,7 +864,7 @@ function handleDragEnd(): void {
       sfx.playSpecialDetonate(wave.wave, Math.max(0, wave.wave - 1) * 0.1);
     }
   }
-  if (resolution.didShuffle) {
+  if (resolution.didShuffle || shuffledForNextTarget) {
     sfx.playShuffle();
     showToast('Board Shuffled!');
   }
@@ -913,6 +922,15 @@ function handleSwapAttempt(a: GridPos, b: GridPos): void {
     showToast(`Key Collected! (${session.keysCollected})`);
     renderer.syncBoard(session.grid, keyResult.falls);
     checkSessionEnd(session, false);
+  }
+
+  if (session.status === 'playing' && session.level?.noRefill && session.swapCharges === 0) {
+    const noMoves =
+      countRemainingNumberTiles(session.grid) > 0 &&
+      !hasValidMove(session.grid, getActiveTargetSum(session));
+    if (noMoves) {
+      checkSessionEnd(session, true);
+    }
   }
 
   updateHud();
