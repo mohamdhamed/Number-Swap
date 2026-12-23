@@ -1,13 +1,13 @@
 {
-  "name": "Number Swap",
+  "name": "Number Swap — Calcudoku Logic",
   "short_name": "Number Swap",
-  "description": "Swipe straight lines of digits that sum to multiples of 10.",
+  "description": "Calcudoku × Number Theory: unique-solution 4×4–6×6 logic puzzles with +, −, ×, ÷ and Theory Cages.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0f172a",
-  "theme_color": "#0f172a",
+  "background_color": "#0b1120",
+  "theme_color": "#0b1120",
   "icons": [
     {
       "src": "./icon.svg",

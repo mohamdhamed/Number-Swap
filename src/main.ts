@@ -1,325 +1,173 @@
 import './style.css';
 import { sfx } from './audio';
 import {
-  collectKeysAfterSwap,
-  countRemainingNumberTiles,
-  createBoard,
-  createSolvableClearBoard,
-  executeTacticalSwap,
-  getTile,
-  hasValidMove,
-  isSelectableTile,
-  isSwappableTile,
-  pickEndlessTarget,
-  posKey,
-  resolveMove,
-  shuffleBoard,
-  type BoardGrid,
-  type Difficulty,
-} from './core/board';
-import { CHAPTERS, LEVELS, getChapterById, getLevelById, getLevelsByChapter } from './core/levels';
-import { COLOR_META } from './core/palette';
+  CHAPTERS,
+  LEVELS,
+  buildDailyPuzzle,
+  buildLevelPuzzle,
+  buildQuickPuzzle,
+  calculatePuzzleStars,
+  formatTimeSec,
+  getChapterById,
+  getDailyPuzzleMeta,
+  getLevelById,
+  getLevelsByChapter,
+  getTodayDateKey,
+} from './core/calcudoku/levels';
 import {
-  MAX_SWAP_CHARGES,
-  MOVES_BONUS_PER_MOVE,
-  SWAP_PROGRESS_PER_CHARGE,
-  applyEndlessScore,
-  applyLevelCompletion,
-  calculateFinalLevelScore,
-  calculateStars,
-  classifyMove,
-  createEmptySelection,
-  isObjectiveComplete,
-  stepSelection,
-} from './core/rules';
+  findSmartHint,
+  getBoardConflicts,
+  getBoxIndex,
+  getCageStatus,
+  getPeerIndices,
+  isPuzzleSolved,
+} from './core/calcudoku/solver';
 import {
-  applyOperator,
-  evaluateOperands,
-  formatEquation,
-  getNextTargetForRule,
+  describeCageLiveState,
+  formatCageLabel,
   getOperatorSymbol,
-  getRuleMetadata,
-} from './core/theorems';
+  getTheoryMetadata,
+} from './core/calcudoku/theorems';
 import type {
+  Cage,
   ChapterTheme,
-  EndlessTheoremId,
+  Difficulty,
   GameMode,
-  GameStatus,
-  GridPos,
+  GridSize,
+  HintResult,
   LevelConfig,
-  LevelObjective,
-  NumberTheoryRule,
-  OperatorConfig,
-  PathOperand,
-  PlayerProgress,
-  SelectionState,
-  TileColorId,
-} from './core/types';
-import { PointerController } from './input';
-import { BoardRenderer } from './render';
-import { isLevelUnlocked, loadProgress, resetProgress, saveProgress } from './storage/progress';
+  Operator,
+  Puzzle,
+  QuickPlayOptions,
+  TheoryRule,
+  V4Progress,
+} from './core/calcudoku/types';
+import { fireConfetti } from './render/confetti';
+import {
+  isV4LevelUnlocked,
+  loadV4Progress,
+  recordDailyWin,
+  recordLevelWin,
+  resetV4Progress,
+  saveV4Progress,
+} from './storage/v4Progress';
 
-type Screen = 'home' | 'levels' | 'play' | 'settings';
+type Screen = 'home' | 'levels' | 'quick' | 'play' | 'settings';
 
-const ENDLESS_GRID_SIZE = 6;
-const ENDLESS_START_MOVES = 10;
-const ENDLESS_START_SWAPS = 2;
-const ENDLESS_COUNTDOWN_INTERVAL = 5;
-const ENDLESS_COUNTDOWN_TURNS = 6;
-const ENDLESS_OPERATOR_CONFIG: OperatorConfig = {
-  allowed: ['+', '-', '*', '/'],
-  nonAddRatio: 0.25,
-};
-
-const ENDLESS_OPTIONS: readonly { id: EndlessTheoremId; label: string; sub: string }[] = [
-  { id: 'target_queue', label: 'Target Queue', sub: 'Multiples 7–15' },
-  { id: 'fibonacci', label: 'Fibonacci', sub: '8 · 13 · 21 · 34' },
-  { id: 'squares', label: 'Squares', sub: '9 · 16 · 25 · 36' },
-  { id: 'primes', label: 'Primes ≥ 11', sub: '11 · 13 · 17 · 29' },
-];
-
-interface GameSession {
-  mode: GameMode;
-  endlessTheorem: EndlessTheoremId;
-  level: LevelConfig | null;
-  grid: BoardGrid;
-  nextTileId: number;
-  selection: SelectionState;
-  pointerPos: { x: number; y: number } | null;
-  movesLeft: number;
-  movesMade: number;
-  score: number;
-  colorsCleared: Partial<Record<TileColorId, number>>;
-  goldenCells: Set<string>;
-  goldenCleared: number;
-  goldenTotal: number;
-  keysCollected: number;
-  targetQueue: number[];
-  swapCharges: number;
-  swapProgress: number;
-  swapMode: boolean;
-  swapFirstPick: GridPos | null;
-  status: GameStatus;
-  paused: boolean;
-  showTheoremModal: boolean;
-  isNewBest: boolean;
-  earnedStars: 0 | 1 | 2 | 3;
-  movesBonus: number;
-  lostReason: 'moves' | 'stuck';
-  lastValidKey: string;
-  lastInvalidDivKey: string;
-  tempErrorText: string | null;
+interface UndoSnapshot {
+  values: number[];
+  notes: number[]; // bitmask per cell (bit d-1 for digit d)
 }
 
+interface ActiveSession {
+  mode: GameMode;
+  title: string;
+  eyebrow: string;
+  theme: ChapterTheme;
+  level: LevelConfig | null;
+  dailyDateKey: string | null;
+  targetTimeSec: number;
+  puzzle: Puzzle;
+  cellToCage: Map<number, Cage>;
+  givenSet: Set<number>;
+  values: number[];
+  notes: number[]; // bitmask per cell
+  undoStack: UndoSnapshot[];
+  selectedIdx: number | null;
+  notesMode: boolean;
+  mistakes: number;
+  maxMistakes: number;
+  hintsUsed: number;
+  activeHint: HintResult | null;
+  hintStage: 0 | 1 | 2;
+  elapsedSec: number;
+  status: 'playing' | 'won' | 'lost';
+  paused: boolean;
+  showGuideModal: boolean;
+  earnedStars: 1 | 2 | 3;
+  completedCages: Set<number>;
+  completedRows: Set<number>;
+  completedCols: Set<number>;
+  shakeIdx: number | null;
+  message: string | null;
+  messageTone: 'neutral' | 'valid' | 'invalid' | 'hint';
+}
+
+const MAX_CHALLENGE_MISTAKES = 3;
+
+const OPERATOR_PRESETS: readonly { id: string; label: string; ops: readonly Operator[] }[] = [
+  { id: 'add', label: '+', ops: ['+'] },
+  { id: 'addsub', label: '+ −', ops: ['+', '-'] },
+  { id: 'addsubmul', label: '+ − ×', ops: ['+', '-', '*'] },
+  { id: 'all', label: '+ − × ÷', ops: ['+', '-', '*', '/'] },
+];
+
 const appRoot = document.querySelector<HTMLDivElement>('#app');
-let progress: PlayerProgress = loadProgress();
+let progress: V4Progress = loadV4Progress();
 sfx.setVolume(progress.masterVolume);
 
 let currentScreen: Screen = 'home';
-let selectedEndlessTheorem: EndlessTheoremId = 'target_queue';
-let session: GameSession | null = null;
-let renderer: BoardRenderer | null = null;
-let pointerController: PointerController | null = null;
-let rafId: number | null = null;
-let lastFrameTime = 0;
-let resizeObserver: ResizeObserver | null = null;
+let session: ActiveSession | null = null;
+let timerHandle: number | null = null;
 let toastTimer: number | null = null;
 let toastEl: HTMLDivElement | null = null;
-let errorFlashTimer: number | null = null;
-let resetConfirmArmed = false;
+let resetArmed = false;
 
-// Active play screen DOM refs for crisp updates without rebuilding the canvas.
-let movesBadgeEl: HTMLElement | null = null;
-let movesValueEl: HTMLElement | null = null;
-let objectiveBarEl: HTMLElement | null = null;
-let theoremStripEl: HTMLElement | null = null;
-let targetQueueEl: HTMLElement | null = null;
-let sumBarEl: HTMLElement | null = null;
-let swapBtnEl: HTMLButtonElement | null = null;
-let muteBtnEl: HTMLButtonElement | null = null;
-let modalHostEl: HTMLElement | null = null;
+let quickOpts: QuickPlayOptions = {
+  size: 5,
+  difficulty: 'medium',
+  useBoxes: true,
+  includeTheory: true,
+  theoryChoice: 'auto',
+  allowedOperators: ['+', '-', '*', '/'],
+};
 
 function setTheme(theme: ChapterTheme): void {
   document.body.dataset.theme = theme;
 }
 
-function showToast(message: string): void {
+function showToast(text: string): void {
   if (!appRoot) return;
-  if (toastTimer !== null) {
-    window.clearTimeout(toastTimer);
-    toastTimer = null;
-  }
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
   if (!toastEl) {
     toastEl = document.createElement('div');
     toastEl.className = 'toast';
   }
-  toastEl.textContent = message;
-  if (!toastEl.isConnected) {
-    appRoot.append(toastEl);
-  }
+  toastEl.textContent = text;
+  if (!toastEl.isConnected) appRoot.append(toastEl);
   toastTimer = window.setTimeout(() => {
     toastEl?.remove();
     toastTimer = null;
-  }, 1900);
+  }, 1800);
 }
 
-function flashSumBarError(message: string): void {
-  if (!session) return;
-  session.tempErrorText = message;
-  if (errorFlashTimer !== null) {
-    window.clearTimeout(errorFlashTimer);
+function stopTimer(): void {
+  if (timerHandle !== null) {
+    window.clearInterval(timerHandle);
+    timerHandle = null;
   }
-  updateSumBar();
-  errorFlashTimer = window.setTimeout(() => {
-    if (session) {
-      session.tempErrorText = null;
-      updateSumBar();
+}
+
+function startTimer(): void {
+  stopTimer();
+  timerHandle = window.setInterval(() => {
+    if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) {
+      return;
     }
-    errorFlashTimer = null;
-  }, 950);
-}
-
-function getActiveRule(s: GameSession): NumberTheoryRule {
-  if (s.mode === 'journey' && s.level) {
-    return s.level.rule;
-  }
-  switch (s.endlessTheorem) {
-    case 'fibonacci':
-      return { kind: 'fibonacci', minVal: 8 };
-    case 'squares':
-      return { kind: 'squares', minVal: 9 };
-    case 'primes':
-      return { kind: 'primes', minVal: 11 };
-    case 'target_queue':
-      return { kind: 'multiples', base: s.targetQueue[0] ?? 10 };
-  }
-}
-
-function getActiveOperatorConfig(s: GameSession): OperatorConfig {
-  if (s.mode === 'journey' && s.level) {
-    return s.level.operatorConfig;
-  }
-  return ENDLESS_OPERATOR_CONFIG;
-}
-
-function formatOperatorsLabel(cfg: OperatorConfig): string {
-  return cfg.allowed.map((op) => getOperatorSymbol(op)).join(' ');
-}
-
-function formatObjectiveText(objective: LevelObjective): string {
-  switch (objective.type) {
-    case 'score':
-      return `Score ${objective.targetScore}`;
-    case 'clear_color':
-      return `Clear ${objective.targetCount} ${COLOR_META[objective.colorId].label}`;
-    case 'clear_multiple_colors':
-      return objective.targets
-        .map((t) => `${t.targetCount} ${COLOR_META[t.colorId].label}`)
-        .join(' + ');
-    case 'clear_golden':
-      return `Clear ${objective.targetCount} Golden`;
-    case 'drop_keys':
-      return `Drop ${objective.targetCount} Keys`;
-    case 'clear_board':
-      return 'Clear Entire Board';
-  }
-}
-
-function getEndlessDifficulty(score: number): { difficulty: Difficulty; spawnIceChance: number } {
-  if (score >= 900) {
-    return { difficulty: 'hard', spawnIceChance: 0.08 };
-  }
-  if (score >= 350) {
-    return { difficulty: 'medium', spawnIceChance: 0.04 };
-  }
-  return { difficulty: 'easy', spawnIceChance: 0 };
-}
-
-function getSessionTheme(s: GameSession): ChapterTheme {
-  if (s.mode === 'journey' && s.level) {
-    return s.level.theme;
-  }
-  switch (s.endlessTheorem) {
-    case 'fibonacci':
-      return 'emerald';
-    case 'squares':
-      return 'amber';
-    case 'primes':
-      return 'violet';
-    case 'target_queue':
-      if (s.score >= 900) return 'violet';
-      if (s.score >= 350) return 'amber';
-      return 'cyan';
-  }
-}
-
-function getSessionDifficulty(s: GameSession): Difficulty {
-  if (s.mode === 'journey' && s.level) {
-    return s.level.difficulty;
-  }
-  return getEndlessDifficulty(s.score).difficulty;
-}
-
-function getSelectionOperands(s: GameSession): PathOperand[] {
-  const operands: PathOperand[] = [];
-  for (const pos of s.selection.path) {
-    const tile = getTile(s.grid, pos);
-    if (isSelectableTile(tile)) {
-      operands.push({ value: tile.value, operator: tile.operator });
+    session.elapsedSec += 1;
+    const pill = document.querySelector<HTMLElement>('.timer-pill');
+    if (pill && progress.showTimer) {
+      pill.textContent = formatTimeSec(session.elapsedSec);
     }
-  }
-  return operands;
-}
-
-function getRibbonStyle(s: GameSession): { color: string; glow: boolean } {
-  if (s.selection.path.length === 0) {
-    return { color: '#e2e8f0', glow: false };
-  }
-  const operands = getSelectionOperands(s);
-  const info = classifyMove(operands, s.selection.isLoop, getActiveRule(s));
-  if (!info.valid) {
-    return { color: '#e2e8f0', glow: false };
-  }
-  if (info.tier === 'loop_burst') {
-    return { color: '#e879f9', glow: true };
-  }
-  if (info.tier === 'double_ten' || info.tier === 'overdrive') {
-    return { color: '#fbbf24', glow: true };
-  }
-  return { color: '#34d399', glow: true };
-}
-
-function teardownPlay(): void {
-  if (rafId !== null) {
-    cancelAnimationFrame(rafId);
-    rafId = null;
-  }
-  if (errorFlashTimer !== null) {
-    window.clearTimeout(errorFlashTimer);
-    errorFlashTimer = null;
-  }
-  resizeObserver?.disconnect();
-  resizeObserver = null;
-  pointerController?.destroy();
-  pointerController = null;
-  renderer = null;
-  movesBadgeEl = null;
-  movesValueEl = null;
-  objectiveBarEl = null;
-  theoremStripEl = null;
-  targetQueueEl = null;
-  sumBarEl = null;
-  swapBtnEl = null;
-  muteBtnEl = null;
-  modalHostEl = null;
+  }, 1000);
 }
 
 function navigate(screen: Screen): void {
   if (currentScreen === 'play' && screen !== 'play') {
-    teardownPlay();
+    stopTimer();
   }
   currentScreen = screen;
-  resetConfirmArmed = false;
+  resetArmed = false;
 
   if (screen === 'home') {
     setTheme('cyan');
@@ -327,212 +175,269 @@ function navigate(screen: Screen): void {
   } else if (screen === 'levels') {
     setTheme('cyan');
     renderLevels();
+  } else if (screen === 'quick') {
+    setTheme('emerald');
+    renderQuickPlay();
   } else if (screen === 'settings') {
     setTheme('violet');
     renderSettings();
   }
 }
 
-function startJourneyLevel(levelId: number, showIntro = true): void {
-  const level = getLevelById(levelId);
-  if (!level) return;
-
-  let grid: BoardGrid;
-  let nextTileId: number;
-
-  if (level.noRefill && level.seed !== undefined) {
-    const icePositions = (level.obstacles ?? [])
-      .filter((o) => o.type === 'ice')
-      .map((o) => ({ col: o.col, row: o.row }));
-    const created = createSolvableClearBoard(level.gridSize, level.seed, level.rule, icePositions);
-    grid = created.grid;
-    nextTileId = created.nextTileId;
-  } else {
-    const created = createBoard(
-      level.gridSize,
-      level.difficulty,
-      level.rule,
-      level.operatorConfig,
-      level.obstacles ?? [],
-      Math.random,
-      1,
-      level.countdownSpawns ?? [],
-    );
-    grid = created.grid;
-    nextTileId = created.nextTileId;
+function initSession(params: {
+  mode: GameMode;
+  title: string;
+  eyebrow: string;
+  theme: ChapterTheme;
+  level: LevelConfig | null;
+  dailyDateKey: string | null;
+  targetTimeSec: number;
+  puzzle: Puzzle;
+  showGuide: boolean;
+}): void {
+  const { puzzle } = params;
+  const total = puzzle.size * puzzle.size;
+  const values = new Array<number>(total).fill(0);
+  const notes = new Array<number>(total).fill(0);
+  const givenSet = new Set<number>(puzzle.givenIndices);
+  for (const idx of givenSet) {
+    values[idx] = puzzle.solution[idx] ?? 0;
   }
 
-  const goldenCells = new Set<string>(
-    (level.goldenCells ?? []).map((p) => posKey(p.col, p.row)),
-  );
+  const cellToCage = new Map<number, Cage>();
+  for (const cage of puzzle.cages) {
+    for (const idx of cage.cells) {
+      cellToCage.set(idx, cage);
+    }
+  }
+
+  // Pick first non-given cell so player can immediately tap a number.
+  let firstEmpty: number | null = null;
+  for (let i = 0; i < total; i++) {
+    if (!givenSet.has(i)) {
+      firstEmpty = i;
+      break;
+    }
+  }
 
   session = {
-    mode: 'journey',
-    endlessTheorem: 'target_queue',
-    level,
-    grid,
-    nextTileId,
-    selection: createEmptySelection(),
-    pointerPos: null,
-    movesLeft: level.moves,
-    movesMade: 0,
-    score: 0,
-    colorsCleared: {},
-    goldenCells,
-    goldenCleared: 0,
-    goldenTotal: goldenCells.size,
-    keysCollected: 0,
-    targetQueue: [10],
-    swapCharges: level.initialSwaps,
-    swapProgress: 0,
-    swapMode: false,
-    swapFirstPick: null,
+    mode: params.mode,
+    title: params.title,
+    eyebrow: params.eyebrow,
+    theme: params.theme,
+    level: params.level,
+    dailyDateKey: params.dailyDateKey,
+    targetTimeSec: params.targetTimeSec,
+    puzzle,
+    cellToCage,
+    givenSet,
+    values,
+    notes,
+    undoStack: [],
+    selectedIdx: firstEmpty,
+    notesMode: false,
+    mistakes: 0,
+    maxMistakes: MAX_CHALLENGE_MISTAKES,
+    hintsUsed: 0,
+    activeHint: null,
+    hintStage: 0,
+    elapsedSec: 0,
     status: 'playing',
     paused: false,
-    showTheoremModal: showIntro,
-    isNewBest: false,
-    earnedStars: 0,
-    movesBonus: 0,
-    lostReason: 'moves',
-    lastValidKey: '',
-    lastInvalidDivKey: '',
-    tempErrorText: null,
+    showGuideModal: params.showGuide,
+    earnedStars: 3,
+    completedCages: new Set<number>(
+      puzzle.cages.filter((c) => c.constraint.kind === 'single').map((c) => c.id),
+    ),
+    completedRows: new Set<number>(),
+    completedCols: new Set<number>(),
+    shakeIdx: null,
+    message: null,
+    messageTone: 'neutral',
   };
 
-  setTheme(level.theme);
-  enterPlayScreen();
+  setTheme(params.theme);
+  currentScreen = 'play';
+  renderPlayScreen();
+  startTimer();
 }
 
-function startEndlessMode(theoremId: EndlessTheoremId, showIntro = true): void {
-  const initialRule: NumberTheoryRule =
-    theoremId === 'fibonacci'
-      ? { kind: 'fibonacci', minVal: 8 }
-      : theoremId === 'squares'
-        ? { kind: 'squares', minVal: 9 }
-        : theoremId === 'primes'
-          ? { kind: 'primes', minVal: 11 }
-          : { kind: 'multiples', base: 10 };
+function startJourneyLevel(levelId: number, showGuide = true): void {
+  const level = getLevelById(levelId);
+  if (!level) return;
+  const chapter = getChapterById(level.chapterId);
+  const puzzle = buildLevelPuzzle(level);
+  initSession({
+    mode: 'journey',
+    title: level.name,
+    eyebrow: chapter ? `Ch ${chapter.id} · Level ${level.id}` : `Level ${level.id}`,
+    theme: level.theme,
+    level,
+    dailyDateKey: null,
+    targetTimeSec: level.targetTimeSec,
+    puzzle,
+    showGuide,
+  });
+}
 
-  const { grid, nextTileId } = createBoard(
-    ENDLESS_GRID_SIZE,
-    'easy',
-    initialRule,
-    ENDLESS_OPERATOR_CONFIG,
-  );
-
-  let targetQueue: number[] = [10];
-  if (theoremId === 'target_queue') {
-    const t1 = pickEndlessTarget(grid);
-    const t2 = pickEndlessTarget(grid, t1);
-    const t3 = pickEndlessTarget(grid, t2);
-    targetQueue = [t1, t2, t3];
-  }
-
-  session = {
-    mode: 'endless',
-    endlessTheorem: theoremId,
+function startDailyPuzzle(showGuide = false): void {
+  const dateKey = getTodayDateKey();
+  const { meta, puzzle } = buildDailyPuzzle(dateKey);
+  initSession({
+    mode: 'daily',
+    title: meta.label,
+    eyebrow: `Daily · ${dateKey}`,
+    theme: 'violet',
     level: null,
-    grid,
-    nextTileId,
-    selection: createEmptySelection(),
-    pointerPos: null,
-    movesLeft: ENDLESS_START_MOVES,
-    movesMade: 0,
-    score: 0,
-    colorsCleared: {},
-    goldenCells: new Set<string>(),
-    goldenCleared: 0,
-    goldenTotal: 0,
-    keysCollected: 0,
-    targetQueue,
-    swapCharges: ENDLESS_START_SWAPS,
-    swapProgress: 0,
-    swapMode: false,
-    swapFirstPick: null,
-    status: 'playing',
-    paused: false,
-    showTheoremModal: showIntro,
-    isNewBest: false,
-    earnedStars: 0,
-    movesBonus: 0,
-    lostReason: 'moves',
-    lastValidKey: '',
-    lastInvalidDivKey: '',
-    tempErrorText: null,
-  };
+    dailyDateKey: dateKey,
+    targetTimeSec: meta.targetTimeSec,
+    puzzle,
+    showGuide,
+  });
+}
 
-  setTheme(getSessionTheme(session));
-  enterPlayScreen();
+function startQuickPuzzle(opts: QuickPlayOptions, seed = Math.floor(Math.random() * 1_000_000) + 1): void {
+  const puzzle = buildQuickPuzzle(opts, seed);
+  const targetMap: Record<GridSize, number> = { 4: 120, 5: 240, 6: 360 };
+  const themeMap: Record<GridSize, ChapterTheme> = { 4: 'cyan', 5: 'emerald', 6: 'amber' };
+  initSession({
+    mode: 'quick',
+    title: `${opts.size}×${opts.size} ${opts.difficulty[0]!.toUpperCase()}${opts.difficulty.slice(1)}`,
+    eyebrow: opts.useBoxes && opts.size === 6 ? 'Quick · 2×3 Boxes' : 'Quick Play',
+    theme: puzzle.theoryRule ? 'violet' : themeMap[opts.size],
+    level: null,
+    dailyDateKey: null,
+    targetTimeSec: targetMap[opts.size],
+    puzzle,
+    showGuide: false,
+  });
+}
+
+function restartSession(): void {
+  if (!session) return;
+  sfx.playPing();
+  if (session.mode === 'journey' && session.level) {
+    startJourneyLevel(session.level.id, false);
+  } else if (session.mode === 'daily') {
+    startDailyPuzzle(false);
+  } else {
+    initSession({
+      mode: 'quick',
+      title: session.title,
+      eyebrow: session.eyebrow,
+      theme: session.theme,
+      level: null,
+      dailyDateKey: null,
+      targetTimeSec: session.targetTimeSec,
+      puzzle: session.puzzle,
+      showGuide: false,
+    });
+  }
+}
+
+function pushUndo(s: ActiveSession): void {
+  s.undoStack.push({
+    values: [...s.values],
+    notes: [...s.notes],
+  });
+  if (s.undoStack.length > 100) {
+    s.undoStack.shift();
+  }
+}
+
+function formatOps(ops: readonly Operator[]): string {
+  return ops.map((op) => getOperatorSymbol(op)).join(' ');
+}
+
+function getCageTopLeftCell(cage: Cage): number {
+  let best = cage.cells[0] ?? 0;
+  for (const idx of cage.cells) {
+    if (idx < best) best = idx;
+  }
+  return best;
 }
 
 function renderHome(): void {
   if (!appRoot) return;
+  const todayKey = getTodayDateKey();
+  const dailyMeta = getDailyPuzzleMeta(todayKey);
+  const dailyDone = progress.dailyCompletedDates.includes(todayKey);
+  const maxStars = LEVELS.length * 3;
 
   const screen = document.createElement('main');
   screen.className = 'screen';
-
-  const endlessChips = ENDLESS_OPTIONS.map(
-    (opt) => `
-      <button
-        type="button"
-        class="endless-chip ${selectedEndlessTheorem === opt.id ? 'endless-chip--active' : ''}"
-        data-endless-theorem="${opt.id}"
-      >
-        <div>${opt.label}</div>
-        <div style="font-size:0.7rem;opacity:0.75;margin-top:2px">${opt.sub}</div>
-      </button>
-    `,
-  ).join('');
-
   screen.innerHTML = `
     <div class="home-hero">
       <div class="brand-mark" aria-hidden="true">∑</div>
       <h1 class="title">Number Swap</h1>
-      <p class="subtitle">Master 4 Number Theory chapters with progressive <strong>+ − × ÷</strong> operators.</p>
+      <p class="subtitle">
+        <strong>Calcudoku × Number Theory</strong><br/>
+        Unique-solution 4×4–6×6 logic puzzles with <strong>+ − × ÷</strong> and Theory Cages.
+      </p>
     </div>
 
-    <div class="stats">
-      <span class="stat-pill">Stars: <strong>${progress.totalStars}/${LEVELS.length * 3}</strong></span>
-      <span class="stat-pill">Endless Best: <strong>${progress.endlessHighScore}</strong></span>
+    <div class="stats-row">
+      <span class="stat-pill">Stars: <strong>${progress.totalStars}/${maxStars}</strong></span>
+      <span class="stat-pill">Streak: <strong>🔥 ${progress.dailyStreak}</strong></span>
+      <span class="stat-pill">Quick Wins: <strong>${progress.quickPlayWins}</strong></span>
+    </div>
+
+    <button type="button" class="daily-card ${dailyDone ? 'daily-card--done' : ''}" data-action="daily">
+      <div>
+        <div class="daily-eyebrow">Daily Puzzle · ${todayKey}</div>
+        <div class="daily-title">${dailyMeta.label}</div>
+        <div class="daily-sub">${formatOps(dailyMeta.allowedOperators)} · Unique solution</div>
+      </div>
+      <span class="daily-cta">${dailyDone ? 'Solved ✓' : 'Play'}</span>
+    </button>
+
+    <div class="mode-toggle" role="group" aria-label="Feedback Mode">
+      <button type="button" class="mode-toggle__btn ${progress.feedbackMode === 'zen' ? 'mode-toggle__btn--active' : ''}" data-mode="zen">
+        Zen · No Pressure
+      </button>
+      <button type="button" class="mode-toggle__btn ${progress.feedbackMode === 'challenge' ? 'mode-toggle__btn--active' : ''}" data-mode="challenge">
+        Challenge · 3 Hearts
+      </button>
     </div>
 
     <div class="cta-stack">
       <button type="button" class="btn btn-primary" data-action="journey">Play Journey (4 Chapters)</button>
-      <div class="endless-picker" role="group" aria-label="Endless Theorem">
-        ${endlessChips}
-      </div>
-      <button type="button" class="btn btn-secondary" data-action="endless">Play Endless</button>
+      <button type="button" class="btn btn-secondary" data-action="quick">Quick Play Generator</button>
       <button type="button" class="btn btn-ghost" data-action="settings">Settings</button>
     </div>
 
     <div class="hint-card">
-      <strong>V3 Rules:</strong> Addition (<strong>+</strong>) is default. Special tiles carry
-      <strong>−</strong>, <strong>×</strong>, or exact integer <strong>÷</strong> (20–30% max).
-      Expressions evaluate <strong>left-to-right</strong>!
+      <strong>How to play:</strong> Fill each row &amp; column with <strong>1–N</strong> once.
+      Every cage matches its label — including special <strong>Theory Cages</strong>
+      (<strong>×3</strong>, <strong>FIB</strong>, <strong>n²</strong>, <strong>PRIME</strong>).
+      Zero guessing: every puzzle has <strong>1 unique solution</strong>.
     </div>
   `;
 
-  screen.querySelectorAll<HTMLButtonElement>('[data-endless-theorem]').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const id = btn.dataset.endlessTheorem as EndlessTheoremId | undefined;
-      if (!id) return;
-      selectedEndlessTheorem = id;
-      sfx.playPing();
-      renderHome();
-    });
+  screen.querySelector('[data-action="daily"]')?.addEventListener('click', () => {
+    sfx.playPing();
+    startDailyPuzzle(false);
   });
-
   screen.querySelector('[data-action="journey"]')?.addEventListener('click', () => {
     sfx.playPing();
     navigate('levels');
   });
-  screen.querySelector('[data-action="endless"]')?.addEventListener('click', () => {
+  screen.querySelector('[data-action="quick"]')?.addEventListener('click', () => {
     sfx.playPing();
-    startEndlessMode(selectedEndlessTheorem);
+    navigate('quick');
   });
   screen.querySelector('[data-action="settings"]')?.addEventListener('click', () => {
     sfx.playPing();
     navigate('settings');
+  });
+  screen.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = btn.dataset.mode === 'challenge' ? 'challenge' : 'zen';
+      progress = { ...progress, feedbackMode: m };
+      saveV4Progress(progress);
+      sfx.playSelect();
+      renderHome();
+    });
   });
 
   appRoot.replaceChildren(screen);
@@ -540,7 +445,6 @@ function renderHome(): void {
 
 function renderLevels(): void {
   if (!appRoot) return;
-
   const screen = document.createElement('main');
   screen.className = 'screen';
 
@@ -555,85 +459,218 @@ function renderLevels(): void {
 
   const list = document.createElement('section');
   list.className = 'levels-list';
-  list.setAttribute('aria-label', 'Journey Chapters and Levels');
 
   for (const chapter of CHAPTERS) {
-    const section = document.createElement('div');
-    section.className = 'chapter-section';
+    const sec = document.createElement('div');
+    sec.className = 'chapter-section';
 
     const header = document.createElement('div');
     header.className = `chapter-header chapter-header--${chapter.theme}`;
     header.innerHTML = `
       <div class="chapter-title-row">
-        <span class="chapter-title">Chapter ${chapter.id} · ${chapter.title}</span>
-        <span class="chapter-preview">${chapter.rulePreview}</span>
+        <span class="chapter-title">Ch ${chapter.id} · ${chapter.title}</span>
+        <span class="chapter-meta-chip">${chapter.gridLabel} · ${chapter.operatorsLabel}</span>
       </div>
       <span class="chapter-sub">${chapter.subtitle}</span>
     `;
-    section.append(header);
+    sec.append(header);
 
-    for (const level of getLevelsByChapter(chapter.id)) {
-      const unlocked = isLevelUnlocked(progress, level.id);
-      const stars = progress.levelStars[level.id] ?? 0;
+    const grid = document.createElement('div');
+    grid.className = 'level-grid';
+
+    for (const lvl of getLevelsByChapter(chapter.id)) {
+      const unlocked = isV4LevelUnlocked(progress, lvl.id);
+      const stars = progress.levelStars[lvl.id] ?? 0;
+      const bestTime = progress.levelBestTimeSec[lvl.id];
 
       const card = document.createElement('button');
       card.type = 'button';
       card.className = unlocked ? 'level-card' : 'level-card level-card--locked';
       card.disabled = !unlocked;
-      card.dataset.levelId = String(level.id);
+      card.dataset.levelId = String(lvl.id);
 
-      const meta = document.createElement('div');
-      meta.className = 'level-meta';
+      const theoryHtml = lvl.theoryRule
+        ? `<span class="theory-chip">${getTheoryMetadata(lvl.theoryRule).shortLabel}</span>`
+        : '';
 
-      const nameRow = document.createElement('div');
-      nameRow.className = 'level-name-row';
+      card.innerHTML = `
+        <div class="level-card__top">
+          <span class="level-num">L${lvl.id} · ${lvl.size}×${lvl.size}</span>
+          <span class="level-stars">${unlocked ? `${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}` : '🔒'}</span>
+        </div>
+        <div class="level-name">${lvl.name}</div>
+        <div class="level-meta">
+          <span class="op-chip">${formatOps(lvl.allowedOperators)}</span>
+          ${theoryHtml}
+          ${bestTime !== undefined ? `<span>${formatTimeSec(bestTime)}</span>` : ''}
+        </div>
+      `;
 
-      const name = document.createElement('span');
-      name.className = 'level-name';
-      name.textContent = `${level.id}. ${level.name}`;
-      nameRow.append(name);
-
-      if (level.tag) {
-        const tag = document.createElement('span');
-        tag.className = `level-tag level-tag--${level.tag}`;
-        tag.textContent = level.tag;
-        nameRow.append(tag);
-      }
-
-      const opChip = document.createElement('span');
-      opChip.className = 'op-chip';
-      opChip.textContent = formatOperatorsLabel(level.operatorConfig);
-      nameRow.append(opChip);
-
-      const objective = document.createElement('div');
-      objective.className = 'level-objective';
-      objective.textContent = `${formatObjectiveText(level.objective)} · ${level.moves} moves · ${level.gridSize}×${level.gridSize}`;
-
-      meta.append(nameRow, objective);
-
-      const badge = document.createElement('div');
-      badge.className = 'level-badge';
-      badge.textContent = unlocked ? `${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}` : 'Locked';
-
-      card.append(meta, badge);
       card.addEventListener('click', () => {
         sfx.playPing();
-        startJourneyLevel(level.id);
+        startJourneyLevel(lvl.id, true);
       });
-
-      section.append(card);
+      grid.append(card);
     }
 
-    list.append(section);
+    sec.append(grid);
+    list.append(sec);
   }
 
   screen.append(topBar, list);
   appRoot.replaceChildren(screen);
 }
 
+function renderQuickPlay(): void {
+  if (!appRoot) return;
+  const screen = document.createElement('main');
+  screen.className = 'screen';
+
+  const topBar = document.createElement('div');
+  topBar.className = 'top-bar';
+  topBar.innerHTML = `
+    <button type="button" class="btn btn-ghost btn-sm" data-action="back">← Back</button>
+    <h1 class="screen-title">Quick Play</h1>
+    <div class="spacer"></div>
+  `;
+  topBar.querySelector('[data-action="back"]')?.addEventListener('click', () => navigate('home'));
+
+  const sizes: GridSize[] = [4, 5, 6];
+  const diffs: Difficulty[] = ['easy', 'medium', 'hard'];
+  const theories: Array<{ id: QuickPlayOptions['theoryChoice']; label: string }> = [
+    { id: 'auto', label: 'Auto' },
+    { id: 'multiples', label: '×N' },
+    { id: 'fibonacci', label: 'FIB' },
+    { id: 'squares', label: 'n²' },
+    { id: 'primes', label: 'PRIME' },
+  ];
+
+  const activePreset =
+    OPERATOR_PRESETS.find((p) => p.ops.join('') === quickOpts.allowedOperators.join(''))?.id ?? 'all';
+
+  const body = document.createElement('div');
+  body.className = 'cta-stack';
+  body.innerHTML = `
+    <div class="config-card">
+      <div class="config-label">Grid Size</div>
+      <div class="chip-row">
+        ${sizes
+          .map(
+            (sz) =>
+              `<button type="button" class="choice-chip ${quickOpts.size === sz ? 'choice-chip--active' : ''}" data-size="${sz}">${sz}×${sz}</button>`,
+          )
+          .join('')}
+      </div>
+      ${
+        quickOpts.size === 6
+          ? `
+        <div class="settings-row" style="margin-top:4px">
+          <span>2×3 Sudoku Boxes</span>
+          <button type="button" class="switch-btn ${quickOpts.useBoxes ? 'switch-btn--on' : ''}" data-action="toggle-boxes">${quickOpts.useBoxes ? 'ON' : 'OFF'}</button>
+        </div>`
+          : ''
+      }
+    </div>
+
+    <div class="config-card">
+      <div class="config-label">Difficulty</div>
+      <div class="chip-row">
+        ${diffs
+          .map(
+            (d) =>
+              `<button type="button" class="choice-chip ${quickOpts.difficulty === d ? 'choice-chip--active' : ''}" data-diff="${d}">${d[0]!.toUpperCase()}${d.slice(1)}</button>`,
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div class="config-card">
+      <div class="config-label">Operators</div>
+      <div class="chip-row">
+        ${OPERATOR_PRESETS.map(
+          (p) =>
+            `<button type="button" class="choice-chip ${activePreset === p.id ? 'choice-chip--active' : ''}" data-ops="${p.id}">${p.label}</button>`,
+        ).join('')}
+      </div>
+    </div>
+
+    <div class="config-card">
+      <div class="settings-row">
+        <span class="config-label" style="margin:0">Theory Cages</span>
+        <button type="button" class="switch-btn ${quickOpts.includeTheory ? 'switch-btn--on' : ''}" data-action="toggle-theory">${quickOpts.includeTheory ? 'ON' : 'OFF'}</button>
+      </div>
+      ${
+        quickOpts.includeTheory
+          ? `
+        <div class="chip-row chip-row--tight">
+          ${theories
+            .map(
+              (t) =>
+                `<button type="button" class="choice-chip choice-chip--tight ${quickOpts.theoryChoice === t.id ? 'choice-chip--active' : ''}" data-theory="${t.id}">${t.label}</button>`,
+            )
+            .join('')}
+        </div>`
+          : ''
+      }
+    </div>
+
+    <button type="button" class="btn btn-primary" data-action="generate">Generate Unique Puzzle</button>
+  `;
+
+  body.querySelectorAll<HTMLButtonElement>('[data-size]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickOpts = { ...quickOpts, size: Number(btn.dataset.size) as GridSize };
+      sfx.playSelect();
+      renderQuickPlay();
+    });
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickOpts = { ...quickOpts, difficulty: btn.dataset.diff as Difficulty };
+      sfx.playSelect();
+      renderQuickPlay();
+    });
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-ops]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const preset = OPERATOR_PRESETS.find((p) => p.id === btn.dataset.ops);
+      if (!preset) return;
+      quickOpts = { ...quickOpts, allowedOperators: preset.ops };
+      sfx.playSelect();
+      renderQuickPlay();
+    });
+  });
+  body.querySelectorAll<HTMLButtonElement>('[data-theory]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      quickOpts = {
+        ...quickOpts,
+        theoryChoice: btn.dataset.theory as QuickPlayOptions['theoryChoice'],
+      };
+      sfx.playSelect();
+      renderQuickPlay();
+    });
+  });
+  body.querySelector('[data-action="toggle-boxes"]')?.addEventListener('click', () => {
+    quickOpts = { ...quickOpts, useBoxes: !quickOpts.useBoxes };
+    sfx.playSelect();
+    renderQuickPlay();
+  });
+  body.querySelector('[data-action="toggle-theory"]')?.addEventListener('click', () => {
+    quickOpts = { ...quickOpts, includeTheory: !quickOpts.includeTheory };
+    sfx.playSelect();
+    renderQuickPlay();
+  });
+  body.querySelector('[data-action="generate"]')?.addEventListener('click', () => {
+    sfx.playPing();
+    startQuickPuzzle(quickOpts);
+  });
+
+  screen.append(topBar, body);
+  appRoot.replaceChildren(screen);
+}
+
 function renderSettings(): void {
   if (!appRoot) return;
-
   const screen = document.createElement('main');
   screen.className = 'screen';
 
@@ -648,950 +685,707 @@ function renderSettings(): void {
 
   const card = document.createElement('div');
   card.className = 'settings-card';
+  card.innerHTML = `
+    <div class="settings-row">
+      <strong>Feedback Mode</strong>
+      <button type="button" class="switch-btn ${progress.feedbackMode === 'challenge' ? 'switch-btn--on' : ''}" data-action="mode">
+        ${progress.feedbackMode === 'challenge' ? 'Challenge (3♥)' : 'Zen (Open)'}
+      </button>
+    </div>
+    <div class="settings-row">
+      <strong>Auto-clean Notes</strong>
+      <button type="button" class="switch-btn ${progress.autoCleanNotes ? 'switch-btn--on' : ''}" data-action="notes">
+        ${progress.autoCleanNotes ? 'ON' : 'OFF'}
+      </button>
+    </div>
+    <div class="settings-row">
+      <strong>Show Timer</strong>
+      <button type="button" class="switch-btn ${progress.showTimer ? 'switch-btn--on' : ''}" data-action="timer">
+        ${progress.showTimer ? 'ON' : 'OFF'}
+      </button>
+    </div>
+    <div class="settings-row">
+      <strong>Sound Volume</strong>
+      <span style="color:var(--text-muted)" data-vol-label>${Math.round(progress.masterVolume * 100)}%</span>
+    </div>
+    <input type="range" class="slider" min="0" max="100" step="5" value="${Math.round(progress.masterVolume * 100)}" aria-label="Sound Volume" />
+  `;
 
-  const volRow = document.createElement('div');
-  volRow.className = 'settings-row';
-  const volLabel = document.createElement('strong');
-  volLabel.textContent = 'Master Volume';
-  const volValue = document.createElement('span');
-  volValue.style.color = 'var(--text-muted)';
-  volValue.textContent = `${Math.round(progress.masterVolume * 100)}%`;
-  volRow.append(volLabel, volValue);
-
-  const slider = document.createElement('input');
-  slider.type = 'range';
-  slider.className = 'slider';
-  slider.min = '0';
-  slider.max = '100';
-  slider.step = '5';
-  slider.value = String(Math.round(progress.masterVolume * 100));
-  slider.setAttribute('aria-label', 'Master Volume');
-
-  slider.addEventListener('input', () => {
-    const vol = Number(slider.value) / 100;
-    progress = { ...progress, masterVolume: vol };
-    sfx.setVolume(vol);
-    volValue.textContent = `${Math.round(vol * 100)}%`;
+  card.querySelector('[data-action="mode"]')?.addEventListener('click', () => {
+    progress = {
+      ...progress,
+      feedbackMode: progress.feedbackMode === 'zen' ? 'challenge' : 'zen',
+    };
+    saveV4Progress(progress);
+    sfx.playSelect();
+    renderSettings();
   });
-  slider.addEventListener('change', () => {
-    saveProgress(progress);
+  card.querySelector('[data-action="notes"]')?.addEventListener('click', () => {
+    progress = { ...progress, autoCleanNotes: !progress.autoCleanNotes };
+    saveV4Progress(progress);
+    sfx.playSelect();
+    renderSettings();
+  });
+  card.querySelector('[data-action="timer"]')?.addEventListener('click', () => {
+    progress = { ...progress, showTimer: !progress.showTimer };
+    saveV4Progress(progress);
+    sfx.playSelect();
+    renderSettings();
+  });
+
+  const slider = card.querySelector<HTMLInputElement>('.slider');
+  const volLabel = card.querySelector<HTMLElement>('[data-vol-label]');
+  slider?.addEventListener('input', () => {
+    const v = Number(slider.value) / 100;
+    progress = { ...progress, masterVolume: v };
+    sfx.setVolume(v);
+    if (volLabel) volLabel.textContent = `${Math.round(v * 100)}%`;
+  });
+  slider?.addEventListener('change', () => {
+    saveV4Progress(progress);
     sfx.playPing();
   });
 
-  const hapticNote = document.createElement('p');
-  hapticNote.style.margin = '4px 0 0';
-  hapticNote.style.fontSize = '0.82rem';
-  hapticNote.style.color = 'var(--text-muted)';
-  hapticNote.textContent = 'Haptic vibrations trigger automatically on supported mobile devices.';
-
-  card.append(volRow, slider, hapticNote);
-
-  const dangerCard = document.createElement('div');
-  dangerCard.className = 'settings-card';
+  const danger = document.createElement('div');
+  danger.className = 'settings-card';
   const resetBtn = document.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'btn btn-danger';
   resetBtn.textContent = 'Reset All Progress';
-
   resetBtn.addEventListener('click', () => {
-    if (!resetConfirmArmed) {
-      resetConfirmArmed = true;
+    if (!resetArmed) {
+      resetArmed = true;
       resetBtn.textContent = 'Tap again to confirm reset';
       return;
     }
-    progress = resetProgress();
+    progress = resetV4Progress();
     sfx.setVolume(progress.masterVolume);
     showToast('Progress reset');
     renderSettings();
   });
+  danger.append(resetBtn);
 
-  dangerCard.append(resetBtn);
-
-  screen.append(topBar, card, dangerCard);
+  screen.append(topBar, card, danger);
   appRoot.replaceChildren(screen);
 }
 
-function enterPlayScreen(): void {
-  if (!appRoot || !session) return;
-  teardownPlay();
-  currentScreen = 'play';
+function handleCellSelect(idx: number): void {
+  if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) return;
+  session.selectedIdx = idx;
+  if (session.activeHint && session.activeHint.cellIndex !== idx) {
+    session.activeHint = null;
+    session.hintStage = 0;
+  }
+  session.message = null;
+  sfx.playSelect();
+  renderPlayScreen();
+}
 
-  const activeSession = session;
+function cleanPeerNotes(s: ActiveSession, idx: number, digit: number): void {
+  if (!progress.autoCleanNotes) return;
+  const bit = 1 << (digit - 1);
+  for (const peer of getPeerIndices(idx, s.puzzle.size, s.puzzle.useBoxes)) {
+    s.notes[peer] = (s.notes[peer] ?? 0) & ~bit;
+  }
+}
+
+function checkCompletionsAndJuice(s: ActiveSession, changedIdx: number): void {
+  const { size, cages } = s.puzzle;
+  const cage = s.cellToCage.get(changedIdx);
+  let playedLine = false;
+
+  if (cage) {
+    const status = getCageStatus(s.values, cage);
+    if (status === 'valid' && !s.completedCages.has(cage.id)) {
+      s.completedCages.add(cage.id);
+      sfx.playCageComplete(cage.constraint.kind === 'theory');
+    } else if (status !== 'valid') {
+      s.completedCages.delete(cage.id);
+    }
+  }
+
+  const r = Math.floor(changedIdx / size);
+  const c = changedIdx % size;
+  const rowFull = Array.from({ length: size }, (_, i) => s.values[r * size + i] ?? 0);
+  const colFull = Array.from({ length: size }, (_, i) => s.values[i * size + c] ?? 0);
+  const isUniqueComplete = (arr: number[]) =>
+    arr.every((v) => v > 0) && new Set(arr).size === size;
+
+  if (isUniqueComplete(rowFull)) {
+    if (!s.completedRows.has(r)) {
+      s.completedRows.add(r);
+      sfx.playLineComplete();
+      playedLine = true;
+    }
+  } else {
+    s.completedRows.delete(r);
+  }
+
+  if (isUniqueComplete(colFull)) {
+    if (!s.completedCols.has(c)) {
+      s.completedCols.add(c);
+      if (!playedLine) sfx.playLineComplete();
+    }
+  } else {
+    s.completedCols.delete(c);
+  }
+
+  // Victory check across all cages & Latin square rules.
+  if (isPuzzleSolved(s.values, s.puzzle)) {
+    s.status = 'won';
+    stopTimer();
+    s.earnedStars = calculatePuzzleStars(
+      s.elapsedSec,
+      s.targetTimeSec,
+      s.mistakes,
+      s.hintsUsed,
+    );
+
+    if (s.mode === 'journey' && s.level) {
+      progress = recordLevelWin(progress, s.level.id, s.earnedStars, s.elapsedSec);
+    } else if (s.mode === 'daily' && s.dailyDateKey) {
+      progress = recordDailyWin(progress, s.dailyDateKey);
+    } else {
+      progress = { ...progress, quickPlayWins: progress.quickPlayWins + 1 };
+    }
+    saveV4Progress(progress);
+    sfx.playWin();
+    fireConfetti();
+    return;
+  }
+
+  // Unused var guard for TS strictness.
+  void cages;
+}
+
+function handleDigitInput(digit: number): void {
+  if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) return;
+  const s = session;
+  const idx = s.selectedIdx;
+  if (idx === null || s.givenSet.has(idx)) return;
+  if (digit < 1 || digit > s.puzzle.size) return;
+
+  if (s.notesMode) {
+    pushUndo(s);
+    const bit = 1 << (digit - 1);
+    const cur = s.notes[idx] ?? 0;
+    s.notes[idx] = (cur & bit) !== 0 ? cur & ~bit : cur | bit;
+    sfx.playNoteToggle();
+    renderPlayScreen();
+    return;
+  }
+
+  const prev = s.values[idx] ?? 0;
+  if (prev === digit) return;
+
+  if (progress.feedbackMode === 'challenge' && digit !== s.puzzle.solution[idx]) {
+    s.mistakes += 1;
+    s.shakeIdx = idx;
+    sfx.playMistake();
+    s.message = `Mistake (${s.mistakes}/${s.maxMistakes}) — try another digit!`;
+    s.messageTone = 'invalid';
+
+    if (s.mistakes >= s.maxMistakes) {
+      s.status = 'lost';
+      stopTimer();
+      sfx.playLose();
+    }
+    renderPlayScreen();
+    window.setTimeout(() => {
+      if (session && session.shakeIdx === idx) {
+        session.shakeIdx = null;
+        const cellEl = document.querySelector<HTMLElement>(`[data-cell-idx="${idx}"]`);
+        cellEl?.classList.remove('calc-cell--shake');
+      }
+    }, 280);
+    return;
+  }
+
+  pushUndo(s);
+  s.values[idx] = digit;
+  s.notes[idx] = 0;
+  s.activeHint = null;
+  s.hintStage = 0;
+  s.message = null;
+
+  cleanPeerNotes(s, idx, digit);
+  sfx.playPlace(digit);
+  checkCompletionsAndJuice(s, idx);
+  renderPlayScreen();
+}
+
+function handleErase(): void {
+  if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) return;
+  const s = session;
+  const idx = s.selectedIdx;
+  if (idx === null || s.givenSet.has(idx)) return;
+  if ((s.values[idx] ?? 0) === 0 && (s.notes[idx] ?? 0) === 0) return;
+
+  pushUndo(s);
+  s.values[idx] = 0;
+  s.notes[idx] = 0;
+  s.activeHint = null;
+  s.hintStage = 0;
+  s.message = null;
+  sfx.playErase();
+  renderPlayScreen();
+}
+
+function handleUndo(): void {
+  if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) return;
+  const snap = session.undoStack.pop();
+  if (!snap) return;
+  session.values = snap.values;
+  session.notes = snap.notes;
+  session.activeHint = null;
+  session.hintStage = 0;
+  session.message = null;
+  sfx.playSelect();
+  renderPlayScreen();
+}
+
+function handleNotesToggle(): void {
+  if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) return;
+  session.notesMode = !session.notesMode;
+  sfx.playNoteToggle();
+  renderPlayScreen();
+}
+
+function handleHint(): void {
+  if (!session || session.status !== 'playing' || session.paused || session.showGuideModal) return;
+  const s = session;
+
+  // Step 2: reveal the digit if already pointing at the hinted cell.
+  if (s.activeHint && s.hintStage === 1) {
+    const { cellIndex, value } = s.activeHint;
+    if (!s.givenSet.has(cellIndex)) {
+      pushUndo(s);
+      s.values[cellIndex] = value;
+      s.notes[cellIndex] = 0;
+      s.selectedIdx = cellIndex;
+      s.hintsUsed += 1;
+      cleanPeerNotes(s, cellIndex, value);
+      s.message = `Filled ${value} — keep going!`;
+      s.messageTone = 'valid';
+      s.activeHint = null;
+      s.hintStage = 0;
+      sfx.playPlace(value);
+      checkCompletionsAndJuice(s, cellIndex);
+      renderPlayScreen();
+      return;
+    }
+  }
+
+  // Step 1: explain which cell/cage/line to inspect first.
+  const hint = findSmartHint(s.values, s.puzzle);
+  if (!hint) return;
+  s.activeHint = hint;
+  s.hintStage = 1;
+  s.selectedIdx = hint.cellIndex;
+  s.message = `${hint.reason} (Tap Fill to place)`;
+  s.messageTone = 'hint';
+  sfx.playHint();
+  renderPlayScreen();
+}
+
+function getLiveStripContent(s: ActiveSession): { text: string; cls: string } {
+  if (s.message) {
+    const toneClass =
+      s.messageTone === 'valid'
+        ? 'live-strip--valid'
+        : s.messageTone === 'invalid'
+          ? 'live-strip--invalid'
+          : s.messageTone === 'hint'
+            ? 'live-strip--hint'
+            : '';
+    return { text: s.message, cls: toneClass };
+  }
+
+  if (s.selectedIdx !== null) {
+    const cage = s.cellToCage.get(s.selectedIdx);
+    if (cage) {
+      const cageVals = cage.cells.map((idx) => s.values[idx] ?? 0);
+      const status = getCageStatus(s.values, cage);
+      const text = describeCageLiveState(cageVals, cage);
+      const cls =
+        status === 'valid'
+          ? 'live-strip--valid'
+          : status === 'invalid'
+            ? 'live-strip--invalid'
+            : '';
+      return { text, cls };
+    }
+  }
+
+  return {
+    text: s.notesMode ? 'Notes mode ON — tap digits to mark candidates' : 'Tap any cell and choose a digit',
+    cls: '',
+  };
+}
+
+function renderPlayScreen(): void {
+  if (!appRoot || !session) return;
+  const s = session;
+  const { size, useBoxes, cages } = s.puzzle;
+
   const screen = document.createElement('main');
   screen.className = 'screen play-screen';
 
-  // Top HUD row
-  const hudRow = document.createElement('div');
-  hudRow.className = 'hud-row';
-
-  const pauseBtn = document.createElement('button');
-  pauseBtn.type = 'button';
-  pauseBtn.className = 'btn btn-ghost btn-sm';
-  pauseBtn.textContent = '☰ Pause';
-  pauseBtn.addEventListener('click', () => togglePause(true));
-
-  const titleWrap = document.createElement('div');
-  titleWrap.className = 'hud-title';
-  const label = document.createElement('span');
-  label.className = 'hud-label';
-  label.textContent =
-    activeSession.mode === 'journey' && activeSession.level
-      ? `Ch ${activeSession.level.chapterId} · Level ${activeSession.level.id}`
-      : 'Endless';
-  const name = document.createElement('span');
-  name.className = 'hud-name';
-  name.textContent =
-    activeSession.mode === 'journey' && activeSession.level
-      ? activeSession.level.name
-      : ENDLESS_OPTIONS.find((o) => o.id === activeSession.endlessTheorem)?.label ?? 'Target Queue';
-  titleWrap.append(label, name);
-
-  movesBadgeEl = document.createElement('div');
-  movesBadgeEl.className = 'moves-badge';
-  movesValueEl = document.createElement('span');
-  movesValueEl.className = 'moves-badge__value';
-  const movesLbl = document.createElement('span');
-  movesLbl.className = 'moves-badge__label';
-  movesLbl.textContent = 'Moves';
-  movesBadgeEl.append(movesValueEl, movesLbl);
-
-  hudRow.append(pauseBtn, titleWrap, movesBadgeEl);
-
-  // Objective progress bar
-  objectiveBarEl = document.createElement('div');
-  objectiveBarEl.className = 'objective-bar';
-
-  // Theorem rule pill + operator chip + info button
-  theoremStripEl = document.createElement('div');
-  theoremStripEl.className = 'theorem-strip';
-  const theoremText = document.createElement('span');
-  theoremText.className = 'theorem-strip__text';
-  const theoremOps = document.createElement('span');
-  theoremOps.className = 'theorem-strip__ops';
-  const infoBtn = document.createElement('button');
-  infoBtn.type = 'button';
-  infoBtn.className = 'info-btn';
-  infoBtn.textContent = 'ℹ';
-  infoBtn.setAttribute('aria-label', 'Theorem Info');
-  infoBtn.addEventListener('click', () => {
-    if (!session || session.status !== 'playing') return;
-    session.showTheoremModal = true;
-    renderModal();
-  });
-  theoremStripEl.append(theoremText, theoremOps, infoBtn);
-
-  // Endless Target Queue strip (only for target_queue Endless variant)
-  targetQueueEl = document.createElement('div');
-  targetQueueEl.className = 'target-queue';
-  if (!(activeSession.mode === 'endless' && activeSession.endlessTheorem === 'target_queue')) {
-    targetQueueEl.style.display = 'none';
-  }
-
-  // Live sequential equation Sum Bar
-  sumBarEl = document.createElement('div');
-  sumBarEl.className = 'sum-bar';
-
-  // Responsive canvas area
-  const canvasWrap = document.createElement('div');
-  canvasWrap.className = 'canvas-wrap';
-  const canvas = document.createElement('canvas');
-  canvas.setAttribute('aria-label', 'Number Swap Game Board');
-  canvasWrap.append(canvas);
-
-  // Bottom action bar
-  const actionBar = document.createElement('div');
-  actionBar.className = 'action-bar';
-
-  swapBtnEl = document.createElement('button');
-  swapBtnEl.type = 'button';
-  swapBtnEl.className = 'action-btn';
-  swapBtnEl.addEventListener('click', handleSwapToggle);
-
-  const restartBtn = document.createElement('button');
-  restartBtn.type = 'button';
-  restartBtn.className = 'action-btn';
-  restartBtn.textContent = '↻ Restart';
-  restartBtn.addEventListener('click', () => restartCurrentSession());
-
-  muteBtnEl = document.createElement('button');
-  muteBtnEl.type = 'button';
-  muteBtnEl.className = 'action-btn';
-  muteBtnEl.addEventListener('click', handleMuteToggle);
-
-  actionBar.append(swapBtnEl, restartBtn, muteBtnEl);
-
-  modalHostEl = document.createElement('div');
-
-  screen.append(
-    hudRow,
-    objectiveBarEl,
-    theoremStripEl,
-    targetQueueEl,
-    sumBarEl,
-    canvasWrap,
-    actionBar,
-    modalHostEl,
-  );
-  appRoot.replaceChildren(screen);
-
-  // Initialize Canvas Renderer
-  renderer = new BoardRenderer(canvas);
-  const gridSize = activeSession.grid.length;
-  const computeBoardSize = (): number => {
-    const wrapW = canvasWrap.clientWidth || 360;
-    const isQueue = activeSession.mode === 'endless' && activeSession.endlessTheorem === 'target_queue';
-    const extraOffset = isQueue ? 355 : 315;
-    const availH = Math.max(250, window.innerHeight - extraOffset);
-    return Math.min(wrapW, availH, 440);
-  };
-  renderer.resize(computeBoardSize(), gridSize);
-  renderer.syncBoard(activeSession.grid);
-
-  resizeObserver = new ResizeObserver(() => {
-    if (!renderer || !session) return;
-    renderer.resize(computeBoardSize(), session.grid.length);
-  });
-  resizeObserver.observe(canvasWrap);
-
-  // Initialize Unified Pointer Controller
-  pointerController = new PointerController(canvas, {
-    screenToGrid: (cx, cy, forgiving) => renderer?.screenToGrid(cx, cy, forgiving) ?? null,
-    clientToCanvas: (cx, cy) => renderer?.clientToCanvas(cx, cy) ?? { x: 0, y: 0 },
-    isInteractionAllowed: () =>
-      session !== null && session.status === 'playing' && !session.paused && !session.showTheoremModal,
-    isSwapMode: () => session !== null && session.swapMode,
-    canPickSwapTile: (pos) => session !== null && isSwappableTile(getTile(session.grid, pos)),
-    onSwapInvalidPick: () => {
-      sfx.playInvalid();
-      renderer?.triggerShake(2.5, 0.12);
-      showToast('Cannot swap stone or empty slot');
-    },
-    onDragStart: (pos, pointerPos) => handleDragStep(pos, pointerPos),
-    onDragMove: (pos, pointerPos) => handleDragMove(pos, pointerPos),
-    onDragEnd: () => handleDragEnd(),
-    onSwapPickChange: (firstPick) => {
-      if (!session) return;
-      session.swapFirstPick = firstPick;
-      if (firstPick) {
-        sfx.playSelectStep(0);
-      }
-      updateHud();
-    },
-    onSwapAttempt: (a, b) => handleSwapAttempt(a, b),
-  });
-
-  updateHud();
-  renderModal();
-  lastFrameTime = performance.now();
-  rafId = requestAnimationFrame(gameLoop);
-}
-
-function gameLoop(now: number): void {
-  const dt = Math.max(0, (now - lastFrameTime) / 1000);
-  lastFrameTime = now;
-
-  if (session && renderer) {
-    const ribbon = getRibbonStyle(session);
-    renderer.render(dt, {
-      grid: session.grid,
-      selection: session.selection,
-      pointerPos: session.pointerPos,
-      ribbonColor: ribbon.color,
-      ribbonGlow: ribbon.glow,
-      swapMode: session.swapMode,
-      swapFirstPick: session.swapFirstPick,
-      goldenCells: session.goldenCells,
-      theme: getSessionTheme(session),
-    });
-  }
-
-  rafId = requestAnimationFrame(gameLoop);
-}
-
-function handleDragStep(pos: GridPos, pointerPos: { x: number; y: number }): void {
-  if (!session) return;
-  const tile = getTile(session.grid, pos);
-  if (!isSelectableTile(tile)) return;
-
-  session.pointerPos = pointerPos;
-
-  // Reject non-integer division steps immediately with clear equation feedback.
-  if (session.selection.path.length >= 1 && !session.selection.isLoop && tile.operator === '/') {
-    const lastPos = session.selection.path[session.selection.path.length - 1];
-    const prevPos =
-      session.selection.path.length >= 2
-        ? session.selection.path[session.selection.path.length - 2]
-        : undefined;
-    const isBacktracking =
-      prevPos !== undefined && prevPos.col === pos.col && prevPos.row === pos.row;
-    const alreadyInPath = session.selection.path.some((p) => p.col === pos.col && p.row === pos.row);
-    const isAdjacent =
-      lastPos !== undefined && Math.abs(lastPos.col - pos.col) + Math.abs(lastPos.row - pos.row) === 1;
-
-    if (!isBacktracking && !alreadyInPath && isAdjacent) {
-      const currentEval = evaluateOperands(getSelectionOperands(session));
-      const divCheck = applyOperator(currentEval.result, '/', tile.value);
-      if (!divCheck.validExpression) {
-        const divKey = `${session.selection.path.length}:${pos.col},${pos.row}`;
-        if (session.lastInvalidDivKey !== divKey) {
-          session.lastInvalidDivKey = divKey;
-          sfx.playInvalid();
-          flashSumBarError(`Cannot divide ${currentEval.result} ÷ ${tile.value}`);
-        }
-        return;
-      }
-    }
-  }
-
-  const { next, action } = stepSelection(session.selection, pos);
-  if (action === 'noop') return;
-
-  session.selection = next;
-  session.tempErrorText = null;
-  session.lastInvalidDivKey = '';
-  const operands = getSelectionOperands(session);
-  const info = classifyMove(operands, session.selection.isLoop, getActiveRule(session));
-
-  if (action === 'backtrack' || action === 'unclose_loop') {
-    sfx.playBacktrack();
-  } else {
-    sfx.playSelectStep(Math.max(0, session.selection.path.length - 1));
-  }
-
-  const validKey = info.valid ? `${info.tier}:${info.sum}` : '';
-  if (info.valid && validKey !== session.lastValidKey) {
-    sfx.playSumReady(info.tier === 'loop_burst');
-  }
-  session.lastValidKey = validKey;
-
-  updateSumBar();
-}
-
-function handleDragMove(pos: GridPos | null, pointerPos: { x: number; y: number }): void {
-  if (!session) return;
-  session.pointerPos = pointerPos;
-  if (!pos) return;
-  handleDragStep(pos, pointerPos);
-}
-
-function handleDragEnd(): void {
-  if (!session || !renderer) return;
-  const current = session;
-  const selectionLength = current.selection.path.length;
-  const hadSelection = selectionLength > 0;
-  current.pointerPos = null;
-  current.lastValidKey = '';
-  current.lastInvalidDivKey = '';
-
-  if (!hadSelection) return;
-
-  const isEndless = current.mode === 'endless';
-  const endlessCfg = isEndless
-    ? getEndlessDifficulty(current.score)
-    : { difficulty: getSessionDifficulty(current), spawnIceChance: 0 };
-  const activeRule = getActiveRule(current);
-  const operatorConfig = getActiveOperatorConfig(current);
-  const nextMoveNumber = current.movesMade + 1;
-  const spawnCountdownTurns =
-    isEndless && nextMoveNumber % ENDLESS_COUNTDOWN_INTERVAL === 0
-      ? ENDLESS_COUNTDOWN_TURNS
-      : undefined;
-
-  const { resolution, nextTileId } = resolveMove(current.grid, current.selection, {
-    difficulty: endlessCfg.difficulty,
-    nextTileId: current.nextTileId,
-    rule: activeRule,
-    operatorConfig,
-    noRefill: current.level?.noRefill ?? false,
-    goldenCells: current.goldenCells,
-    spawnIceChance: endlessCfg.spawnIceChance,
-    ...(spawnCountdownTurns !== undefined ? { spawnCountdownTurns } : {}),
-    ...(current.level ? { allowedSpecialPieces: current.level.allowedSpecialPieces } : {}),
-  });
-
-  current.selection = createEmptySelection();
-
-  if (!resolution) {
-    if (selectionLength >= 2) {
-      sfx.playInvalid();
-      renderer.triggerShake(2.5, 0.12);
-    }
-    updateSumBar();
-    return;
-  }
-
-  current.nextTileId = nextTileId;
-  current.movesMade++;
-  current.score += resolution.totalScore;
-  current.goldenCleared += resolution.clearedGoldenCells.length;
-  current.keysCollected += resolution.collectedKeys.length;
-
-  for (const [colorId, delta] of Object.entries(resolution.colorsClearedDelta)) {
-    const key = colorId as TileColorId;
-    current.colorsCleared[key] = (current.colorsCleared[key] ?? 0) + (delta ?? 0);
-  }
-
-  let shuffledForNextTarget = false;
-  if (current.mode === 'endless') {
-    current.movesLeft = Math.max(
-      0,
-      current.movesLeft - 1 + resolution.classification.endlessMoveBonus - resolution.countdownPenaltyMoves,
-    );
-    if (current.endlessTheorem === 'target_queue') {
-      current.targetQueue.shift();
-      const nextActiveTarget = current.targetQueue[0] ?? 10;
-      const nextRule: NumberTheoryRule = { kind: 'multiples', base: nextActiveTarget };
-      if (!hasValidMove(current.grid, nextRule)) {
-        if (shuffleBoard(current.grid, nextRule, Math.random, 2)) {
-          shuffledForNextTarget = true;
-        }
-      }
-      const lastQueued = current.targetQueue[current.targetQueue.length - 1];
-      current.targetQueue.push(pickEndlessTarget(current.grid, lastQueued));
-      setTheme(getSessionTheme(current));
-    }
-  } else {
-    current.movesLeft = Math.max(0, current.movesLeft - 1 - resolution.countdownPenaltyMoves);
-  }
-
-  // Swap charge accumulation.
-  if (resolution.classification.swapChargeGain > 0 && current.swapCharges < MAX_SWAP_CHARGES) {
-    current.swapProgress += resolution.classification.swapChargeGain;
-    let gained = 0;
-    while (current.swapProgress >= SWAP_PROGRESS_PER_CHARGE && current.swapCharges < MAX_SWAP_CHARGES) {
-      current.swapProgress -= SWAP_PROGRESS_PER_CHARGE;
-      current.swapCharges++;
-      gained++;
-    }
-    if (gained > 0) {
-      showToast(`+${gained} Swap Charge!`);
-    }
-  }
-
-  // Audio & visual feedback.
-  if (resolution.classification.tier) {
-    sfx.playClear(resolution.classification.tier);
-  }
-  if (resolution.clearedGoldenCells.length > 0) {
-    sfx.playGoldenClear();
-  }
-  if (resolution.collectedKeys.length > 0) {
-    sfx.playKeyCollect();
-    showToast(`Key Collected! (${current.keysCollected})`);
-  }
-  if (resolution.defusedCountdowns.length > 0) {
-    sfx.playDefuse();
-  }
-  if (resolution.expiredCountdowns.length > 0) {
-    sfx.playCountdownAlarm();
-    showToast(`Bomb locked! -${resolution.countdownPenaltyMoves} moves`);
-  }
-  for (const wave of resolution.detonationWaves) {
-    if (wave.type !== 'loop_burst') {
-      sfx.playSpecialDetonate(wave.wave, Math.max(0, wave.wave - 1) * 0.1);
-    }
-  }
-  if (resolution.didShuffle || shuffledForNextTarget) {
-    sfx.playShuffle();
-    showToast('Board Shuffled!');
-  }
-
-  renderer.triggerMoveEffects(resolution);
-  renderer.syncBoard(current.grid, resolution.falls);
-
-  checkSessionEnd(current, resolution.noValidMovesLeft);
-  updateHud();
-}
-
-function handleSwapToggle(): void {
-  if (!session || session.status !== 'playing' || session.paused || session.showTheoremModal) return;
-  if (!session.swapMode && session.swapCharges <= 0) {
-    showToast('No swap charges left');
-    return;
-  }
-  session.swapMode = !session.swapMode;
-  session.swapFirstPick = null;
-  pointerController?.reset();
-  sfx.playPing();
-  updateHud();
-}
-
-function handleSwapAttempt(a: GridPos, b: GridPos): void {
-  if (!session || !renderer) return;
-  const tileA = getTile(session.grid, a);
-  const tileB = getTile(session.grid, b);
-
-  if (!tileA || !tileB || !executeTacticalSwap(session.grid, a, b)) {
-    sfx.playInvalid();
-    renderer.triggerShake(2.5, 0.12);
-    showToast('Cannot swap stone or empty slot');
-    return;
-  }
-
-  session.swapCharges = Math.max(0, session.swapCharges - 1);
-  session.swapMode = false;
-  session.swapFirstPick = null;
-
-  sfx.playSwap();
-  renderer.animateSwap(tileA, tileB);
-
-  const keyResult = collectKeysAfterSwap(session.grid, {
-    difficulty: getSessionDifficulty(session),
-    nextTileId: session.nextTileId,
-    operatorConfig: getActiveOperatorConfig(session),
-    noRefill: session.level?.noRefill ?? false,
-  });
-  if (keyResult.collectedPositions.length > 0) {
-    session.nextTileId = keyResult.nextTileId;
-    session.keysCollected += keyResult.collectedPositions.length;
-    session.score += keyResult.collectedPositions.length * 40;
-    sfx.playKeyCollect();
-    showToast(`Key Collected! (${session.keysCollected})`);
-    renderer.syncBoard(session.grid, keyResult.falls);
-    checkSessionEnd(session, false);
-  }
-
-  if (session.status === 'playing' && session.level?.noRefill && session.swapCharges === 0) {
-    const noMoves =
-      countRemainingNumberTiles(session.grid) > 0 &&
-      !hasValidMove(session.grid, getActiveRule(session));
-    if (noMoves) {
-      checkSessionEnd(session, true);
-    }
-  }
-
-  updateHud();
-}
-
-function handleMuteToggle(): void {
-  const nextVol = progress.masterVolume > 0 ? 0 : 0.8;
-  progress = { ...progress, masterVolume: nextVol };
-  sfx.setVolume(nextVol);
-  saveProgress(progress);
-  if (nextVol > 0) {
-    sfx.playPing();
-  }
-  updateHud();
-}
-
-function checkSessionEnd(s: GameSession, noValidMovesLeft: boolean): void {
-  if (s.mode === 'journey' && s.level) {
-    const remainingTiles = countRemainingNumberTiles(s.grid);
-    const won = isObjectiveComplete(s.level.objective, {
-      score: s.score,
-      colorsCleared: s.colorsCleared,
-      goldenCleared: s.goldenCleared,
-      keysCollected: s.keysCollected,
-      remainingTiles,
-    });
-
-    if (won) {
-      s.status = 'won';
-      s.movesBonus = s.movesLeft * MOVES_BONUS_PER_MOVE;
-      const finalScore = calculateFinalLevelScore(s.score, s.movesLeft);
-      s.earnedStars = calculateStars(finalScore, s.level.starThresholds);
-      s.isNewBest = finalScore > progress.highestScore;
-      progress = applyLevelCompletion(progress, s.level, finalScore, finalScore);
-      saveProgress(progress);
-      sfx.playWin();
-      renderer?.triggerVictoryConfetti();
-      renderModal();
-      return;
-    }
-
-    if (noValidMovesLeft && s.level.noRefill) {
-      if (s.swapCharges > 0) {
-        showToast('No moves left — use Swap or Restart!');
-      } else {
-        s.status = 'lost';
-        s.lostReason = 'stuck';
-        sfx.playLose();
-        renderModal();
-        return;
-      }
-    }
-
-    if (s.movesLeft <= 0) {
-      s.status = 'lost';
-      s.lostReason = 'moves';
-      sfx.playLose();
-      renderModal();
-    }
-    return;
-  }
-
-  if (s.movesLeft <= 0) {
-    s.status = 'lost';
-    s.lostReason = 'moves';
-    s.isNewBest = s.score > progress.endlessHighScore;
-    progress = applyEndlessScore(progress, s.score);
-    saveProgress(progress);
-    sfx.playLose();
-    renderModal();
-  }
-}
-
-function togglePause(pause: boolean): void {
-  if (!session || session.status !== 'playing') return;
-  session.paused = pause;
-  if (pause) {
-    session.selection = createEmptySelection();
-    session.pointerPos = null;
-    pointerController?.reset();
-  }
-  renderModal();
-}
-
-function restartCurrentSession(): void {
-  if (!session) return;
-  sfx.playPing();
-  if (session.mode === 'journey' && session.level) {
-    startJourneyLevel(session.level.id, false);
-  } else {
-    startEndlessMode(session.endlessTheorem, false);
-  }
-}
-
-function updateHud(): void {
-  if (!session) return;
-  const s = session;
-  const activeRule = getActiveRule(s);
-  const meta = getRuleMetadata(activeRule);
-
-  if (movesValueEl && movesBadgeEl) {
-    movesValueEl.textContent = String(s.movesLeft);
-    movesBadgeEl.classList.toggle('moves-badge--low', s.movesLeft <= 3);
-  }
-
-  if (theoremStripEl) {
-    const textEl = theoremStripEl.querySelector('.theorem-strip__text');
-    const opsEl = theoremStripEl.querySelector('.theorem-strip__ops');
-    if (textEl) {
-      textEl.textContent = meta.hudPill;
-    }
-    if (opsEl) {
-      opsEl.textContent = formatOperatorsLabel(getActiveOperatorConfig(s));
-    }
-  }
-
-  if (targetQueueEl && s.mode === 'endless' && s.endlessTheorem === 'target_queue') {
-    const [cur = 10, next = 10, after = 10] = s.targetQueue;
-    targetQueueEl.innerHTML = `
-      <span class="target-queue__label">Target</span>
-      <span class="target-chip target-chip--active">${cur}</span>
-      <span>→</span>
-      <span class="target-chip">${next}</span>
-      <span>→</span>
-      <span class="target-chip">${after}</span>
-    `;
-  }
-
-  if (objectiveBarEl) {
-    if (s.mode === 'endless' || !s.level) {
-      const nextBest = Math.max(progress.endlessHighScore, s.score);
-      objectiveBarEl.innerHTML = `
-        <div class="objective-items">
-          <span>Score: <strong>${s.score}</strong></span>
-        </div>
-        <span class="score-pill">Best: <strong>${nextBest}</strong></span>
-      `;
-    } else {
-      const obj = s.level.objective;
-      if (obj.type === 'score') {
-        const pct = Math.min(100, Math.round((s.score / obj.targetScore) * 100));
-        objectiveBarEl.innerHTML = `
-          <span class="score-pill">Score: <strong>${s.score} / ${obj.targetScore}</strong></span>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-        `;
-      } else if (obj.type === 'clear_golden') {
-        const pct = Math.min(100, Math.round((s.goldenCleared / obj.targetCount) * 100));
-        objectiveBarEl.innerHTML = `
-          <div class="objective-items">
-            <span class="objective-chip">
-              <span class="color-dot" style="background:#fbbf24"></span>
-              Golden: <strong>${s.goldenCleared}/${obj.targetCount}</strong>
-            </span>
-          </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <span class="score-pill"><strong>${s.score}</strong> pts</span>
-        `;
-      } else if (obj.type === 'drop_keys') {
-        const pct = Math.min(100, Math.round((s.keysCollected / obj.targetCount) * 100));
-        objectiveBarEl.innerHTML = `
-          <div class="objective-items">
-            <span class="objective-chip">
-              <span class="color-dot" style="background:#fde047"></span>
-              Keys: <strong>${s.keysCollected}/${obj.targetCount}</strong>
-            </span>
-          </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <span class="score-pill"><strong>${s.score}</strong> pts</span>
-        `;
-      } else if (obj.type === 'clear_board') {
-        const total = s.level.gridSize * s.level.gridSize;
-        const left = countRemainingNumberTiles(s.grid);
-        const pct = Math.min(100, Math.round(((total - left) / total) * 100));
-        objectiveBarEl.innerHTML = `
-          <div class="objective-items">
-            <span class="objective-chip">
-              <span class="color-dot" style="background:#34d399"></span>
-              Tiles Left: <strong>${left}</strong>
-            </span>
-          </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <span class="score-pill"><strong>${s.score}</strong> pts</span>
-        `;
-      } else if (obj.type === 'clear_color') {
-        const cm = COLOR_META[obj.colorId];
-        const count = s.colorsCleared[obj.colorId] ?? 0;
-        const pct = Math.min(100, Math.round((count / obj.targetCount) * 100));
-        objectiveBarEl.innerHTML = `
-          <div class="objective-items">
-            <span class="objective-chip">
-              <span class="color-dot" style="background:${cm.fill}"></span>
-              ${cm.label}: <strong>${Math.min(count, obj.targetCount)}/${obj.targetCount}</strong>
-            </span>
-          </div>
-          <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-          <span class="score-pill"><strong>${s.score}</strong> pts</span>
-        `;
-      } else {
-        const chips = obj.targets
-          .map((target) => {
-            const cm = COLOR_META[target.colorId];
-            const count = s.colorsCleared[target.colorId] ?? 0;
-            return `
-              <span class="objective-chip">
-                <span class="color-dot" style="background:${cm.fill}"></span>
-                ${cm.label}: <strong>${Math.min(count, target.targetCount)}/${target.targetCount}</strong>
-              </span>
-            `;
-          })
-          .join('');
-        objectiveBarEl.innerHTML = `
-          <div class="objective-items">${chips}</div>
-          <span class="score-pill"><strong>${s.score}</strong> pts</span>
-        `;
-      }
-    }
-  }
-
-  if (swapBtnEl) {
-    swapBtnEl.classList.toggle('action-btn--active', s.swapMode);
-    swapBtnEl.disabled = s.status !== 'playing' || (!s.swapMode && s.swapCharges <= 0);
-    swapBtnEl.innerHTML = s.swapMode
-      ? `Cancel Swap`
-      : `⇄ Swap <span class="swap-count">${s.swapCharges}</span>`;
-  }
-
-  if (muteBtnEl) {
-    muteBtnEl.textContent = progress.masterVolume > 0 ? '🔊 SFX' : '🔇 Muted';
-  }
-
-  updateSumBar();
-}
-
-function updateSumBar(): void {
-  if (!sumBarEl || !session) return;
-  const s = session;
-  const activeRule = getActiveRule(s);
-  const meta = getRuleMetadata(activeRule);
-
-  sumBarEl.className = 'sum-bar';
-
-  if (s.tempErrorText) {
-    sumBarEl.classList.add('sum-bar--error');
-    sumBarEl.innerHTML = `
-      <span>${s.tempErrorText}</span>
-      <span class="sum-badge">EXACT ÷</span>
-    `;
-    return;
-  }
-
-  if (s.swapMode) {
-    sumBarEl.classList.add('sum-bar--swap');
-    sumBarEl.innerHTML = `
-      <span>${s.swapFirstPick ? 'Tap an adjacent tile to swap' : 'Tap 2 adjacent tiles to swap'}</span>
-      <span class="sum-badge">SWAP</span>
-    `;
-    return;
-  }
-
-  if (s.selection.path.length === 0) {
-    sumBarEl.innerHTML = `
-      <span style="color:var(--text-muted)">Drag digits to match <strong>${meta.shortLabel}</strong></span>
-      <span class="sum-badge">READY</span>
-    `;
-    return;
-  }
-
-  const operands = getSelectionOperands(s);
-  const info = classifyMove(operands, s.selection.isLoop, activeRule);
-  const eq = formatEquation(operands);
-
-  if (!info.valid) {
-    const nextTarget = getNextTargetForRule(info.sum, activeRule);
-    sumBarEl.innerHTML = `
-      <span><strong>${eq}</strong></span>
-      <span class="sum-badge">NEXT: ${nextTarget}</span>
-    `;
-    return;
-  }
-
-  const canSpawnSpecial =
-    !(s.level?.noRefill ?? false) &&
-    info.spawnSpecial !== undefined &&
-    (!s.level || s.level.allowedSpecialPieces.includes(info.spawnSpecial));
-
-  let badgeText = `${meta.shortLabel} ${info.sum}`;
-  if (info.tier === 'loop_burst') {
-    sumBarEl.classList.add('sum-bar--loop');
-    badgeText = 'LOOP BURST · 3×';
-  } else if (info.tier === 'overdrive') {
-    sumBarEl.classList.add('sum-bar--gold');
-    badgeText = canSpawnSpecial ? 'BOMB · 3×' : 'OVERDRIVE · 3×';
-  } else if (info.tier === 'double_ten') {
-    sumBarEl.classList.add('sum-bar--gold');
-    badgeText = canSpawnSpecial ? 'LINE CLEAR · 2×' : 'SURGE · 2×';
-  } else if (info.tier === 'precision') {
-    sumBarEl.classList.add('sum-bar--ready');
-    badgeText = `${meta.shortLabel} ${info.sum} · 1.5×`;
-  } else {
-    sumBarEl.classList.add('sum-bar--ready');
-    badgeText = `${meta.shortLabel} ${info.sum} · 1×`;
-  }
-
-  sumBarEl.innerHTML = `
-    <span><strong>${eq}</strong></span>
-    <span class="sum-badge">${badgeText}</span>
-  `;
-}
-
-function renderTheoremModalContent(s: GameSession): string {
-  const rule = getActiveRule(s);
-  const meta = getRuleMetadata(rule);
-  const opCfg = getActiveOperatorConfig(s);
-  const chapter = s.level ? getChapterById(s.level.chapterId) : undefined;
-  const eyebrow = chapter
-    ? `Chapter ${chapter.id} · ${chapter.title}`
-    : 'Endless Mode';
-  const objLine = s.level
-    ? `Objective: <strong>${formatObjectiveText(s.level.objective)}</strong> · ${s.level.moves} moves`
-    : `Move Bank: <strong>${ENDLESS_START_MOVES} moves</strong> (2× target refunds +1, 3× refunds +2)`;
-
-  const pills = meta.sequencePreview.map((p) => `<span class="theorem-pill">${p}</span>`).join('');
-  const ops = opCfg.allowed
-    .map((op) => {
-      if (op === '-') return `<span class="op-badge op-badge--minus">− Subtract</span>`;
-      if (op === '*') return `<span class="op-badge op-badge--mul">× Multiply</span>`;
-      if (op === '/') return `<span class="op-badge op-badge--div">÷ Exact Div</span>`;
-      return `<span class="op-badge">+ Add (default)</span>`;
-    })
-    .join('');
-
-  const divNote = opCfg.allowed.includes('/')
-    ? '<p class="modal-stat" style="font-size:0.78rem">÷ only accepts clean integer division (no remainders).</p>'
-    : '';
-
-  return `
-    <span class="hud-label">${eyebrow}</span>
-    <h2 class="modal-title">${meta.title}</h2>
-    <p class="modal-stat">${meta.summary}</p>
-    <div class="theorem-card-pills">${pills}</div>
-    <div class="theorem-example">Ex: ${meta.exampleEquation}</div>
-    <div class="theorem-ops-row">${ops}</div>
-    ${divNote}
-    <p class="modal-stat">${objLine}</p>
-    <div class="modal-actions">
-      <button type="button" class="btn btn-primary" data-action="start-theorem">Start</button>
+  // Top HUD
+  const hud = document.createElement('div');
+  hud.className = 'play-hud';
+  hud.innerHTML = `
+    <button type="button" class="btn btn-ghost btn-sm" data-action="pause">☰ Pause</button>
+    <div class="hud-center">
+      <span class="hud-eyebrow">${s.eyebrow}</span>
+      <span class="hud-title">${s.title}</span>
+    </div>
+    <div class="hud-right">
+      ${progress.showTimer ? `<span class="timer-pill">${formatTimeSec(s.elapsedSec)}</span>` : ''}
     </div>
   `;
+  hud.querySelector('[data-action="pause"]')?.addEventListener('click', () => {
+    if (!session) return;
+    session.paused = true;
+    renderPlayScreen();
+  });
+
+  // Rule & Feedback Bar
+  const activeTheory: TheoryRule | undefined = s.puzzle.theoryRule;
+  const ruleText = activeTheory
+    ? `${getTheoryMetadata(activeTheory).title} (${getTheoryMetadata(activeTheory).shortLabel}) · ${formatOps(s.puzzle.allowedOperators)}`
+    : `Classic Latin Square · ${formatOps(s.puzzle.allowedOperators)}${useBoxes ? ' · 2×3 Boxes' : ''}`;
+
+  const statusBar = document.createElement('div');
+  statusBar.className = 'status-bar';
+  const heartsHtml =
+    progress.feedbackMode === 'challenge'
+      ? `<span class="hearts-pill" aria-label="Hearts left">${'♥'.repeat(Math.max(0, s.maxMistakes - s.mistakes))}${'♡'.repeat(Math.min(s.maxMistakes, s.mistakes))}</span>`
+      : `<span class="zen-pill">ZEN</span>`;
+
+  statusBar.innerHTML = `
+    <span class="status-bar__text">${ruleText}</span>
+    <span class="status-bar__right">
+      ${heartsHtml}
+      <button type="button" class="info-btn" data-action="info" aria-label="Rules and Theory Info">ℹ</button>
+    </span>
+  `;
+  statusBar.querySelector('[data-action="info"]')?.addEventListener('click', () => {
+    if (!session) return;
+    session.showGuideModal = true;
+    renderPlayScreen();
+  });
+
+  // Board calculations
+  const conflicts = getBoardConflicts(s.values, size, useBoxes);
+  const cageStatusMap = new Map<number, ReturnType<typeof getCageStatus>>();
+  const cageTopLeftMap = new Map<number, Cage>();
+  for (const cage of cages) {
+    cageStatusMap.set(cage.id, getCageStatus(s.values, cage));
+    cageTopLeftMap.set(getCageTopLeftCell(cage), cage);
+  }
+
+  const selIdx = s.selectedIdx;
+  const selRow = selIdx !== null ? Math.floor(selIdx / size) : -1;
+  const selCol = selIdx !== null ? selIdx % size : -1;
+  const selBox = selIdx !== null && useBoxes ? getBoxIndex(selRow, selCol, size) : -1;
+  const selCageId = selIdx !== null ? (s.cellToCage.get(selIdx)?.id ?? -1) : -1;
+  const selValue = selIdx !== null ? (s.values[selIdx] ?? 0) : 0;
+  const hintHighlightSet = new Set<number>(s.activeHint ? s.activeHint.highlightCells : []);
+
+  const boardWrap = document.createElement('div');
+  boardWrap.className = 'board-wrap';
+  const board = document.createElement('div');
+  board.className = `calc-board calc-board--${size}`;
+  board.setAttribute('role', 'grid');
+  board.setAttribute('aria-label', `${size} by ${size} Calcudoku board`);
+
+  const total = size * size;
+  for (let idx = 0; idx < total; idx++) {
+    const r = Math.floor(idx / size);
+    const c = idx % size;
+    const cage = s.cellToCage.get(idx)!;
+    const cageId = cage.id;
+    const val = s.values[idx] ?? 0;
+    const isGiven = s.givenSet.has(idx);
+    const cageStatus = cageStatusMap.get(cageId) ?? 'empty';
+
+    const classes = ['calc-cell'];
+    // Thick cage walls only between adjacent cells belonging to different cages.
+    if (r > 0 && s.cellToCage.get((r - 1) * size + c)?.id !== cageId) classes.push('calc-cell--bt');
+    if (r < size - 1 && s.cellToCage.get((r + 1) * size + c)?.id !== cageId) classes.push('calc-cell--bb');
+    if (c > 0 && s.cellToCage.get(r * size + (c - 1))?.id !== cageId) classes.push('calc-cell--bl');
+    if (c < size - 1 && s.cellToCage.get(r * size + (c + 1))?.id !== cageId) classes.push('calc-cell--br');
+
+    // Optional 2x3 box separator lines
+    if (useBoxes && size === 6) {
+      if (r === 1 || r === 3) classes.push('calc-cell--box-b');
+      if (c === 2) classes.push('calc-cell--box-r');
+    }
+
+    if (isGiven) classes.push('calc-cell--given');
+    if (cageStatus === 'valid' && !isGiven) classes.push('calc-cell--cage-valid');
+    if (cageStatus === 'invalid') classes.push('calc-cell--cage-invalid');
+    if (conflicts.has(idx)) classes.push('calc-cell--conflict');
+
+    if (selIdx !== null && idx !== selIdx) {
+      const sameBox = useBoxes && getBoxIndex(r, c, size) === selBox;
+      if (r === selRow || c === selCol || sameBox) classes.push('calc-cell--peer');
+      if (cageId === selCageId || hintHighlightSet.has(idx)) classes.push('calc-cell--cage-active');
+      if (selValue > 0 && val === selValue) classes.push('calc-cell--same-digit');
+    }
+    if (idx === selIdx) classes.push('calc-cell--selected');
+    if (s.activeHint && s.activeHint.cellIndex === idx) classes.push('calc-cell--hint');
+    if (s.shakeIdx === idx) classes.push('calc-cell--shake');
+
+    const cellBtn = document.createElement('button');
+    cellBtn.type = 'button';
+    cellBtn.className = classes.join(' ');
+    cellBtn.dataset.cellIdx = String(idx);
+    cellBtn.setAttribute('role', 'gridcell');
+    cellBtn.setAttribute('aria-label', `Row ${r + 1} Col ${c + 1}${val > 0 ? ` value ${val}` : ' empty'}`);
+
+    const labelCage = cageTopLeftMap.get(idx);
+    if (labelCage && labelCage.constraint.kind !== 'single') {
+      const lbl = document.createElement('span');
+      const lblCls = ['cage-label'];
+      if (labelCage.constraint.kind === 'theory') lblCls.push('cage-label--theory');
+      if (cageStatus === 'valid') lblCls.push('cage-label--valid');
+      if (cageStatus === 'invalid') lblCls.push('cage-label--invalid');
+      lbl.className = lblCls.join(' ');
+      lbl.textContent = formatCageLabel(labelCage.constraint);
+      cellBtn.append(lbl);
+    }
+
+    if (val > 0) {
+      const valSpan = document.createElement('span');
+      valSpan.className = 'cell-value';
+      valSpan.textContent = String(val);
+      cellBtn.append(valSpan);
+    } else if ((s.notes[idx] ?? 0) !== 0) {
+      const notesGrid = document.createElement('div');
+      notesGrid.className = 'cell-notes';
+      const mask = s.notes[idx] ?? 0;
+      for (let d = 1; d <= size; d++) {
+        const slot = document.createElement('span');
+        const has = (mask & (1 << (d - 1))) !== 0;
+        if (has) {
+          slot.textContent = String(d);
+          if (selValue === d) slot.className = 'cell-note--active';
+        }
+        notesGrid.append(slot);
+      }
+      cellBtn.append(notesGrid);
+    }
+
+    cellBtn.addEventListener('click', () => handleCellSelect(idx));
+    board.append(cellBtn);
+  }
+  boardWrap.append(board);
+
+  // Live Cage / Hint Strip
+  const live = getLiveStripContent(s);
+  const liveStrip = document.createElement('div');
+  liveStrip.className = `live-strip ${live.cls}`;
+  liveStrip.textContent = live.text;
+
+  // Tool Row
+  const toolRow = document.createElement('div');
+  toolRow.className = 'tool-row';
+  toolRow.innerHTML = `
+    <button type="button" class="tool-btn" data-tool="undo" ${s.undoStack.length === 0 ? 'disabled' : ''}>
+      <span class="tool-icon">↶</span><span>Undo</span>
+    </button>
+    <button type="button" class="tool-btn" data-tool="erase">
+      <span class="tool-icon">⌫</span><span>Erase</span>
+    </button>
+    <button type="button" class="tool-btn ${s.notesMode ? 'tool-btn--active' : ''}" data-tool="notes">
+      <span class="tool-icon">✎</span><span>${s.notesMode ? 'Notes ON' : 'Notes'}</span>
+    </button>
+    <button type="button" class="tool-btn ${s.activeHint ? 'tool-btn--active' : ''}" data-tool="hint">
+      <span class="tool-icon">💡</span><span>${s.hintStage === 1 ? 'Fill' : 'Hint'}</span>
+    </button>
+  `;
+  toolRow.querySelector('[data-tool="undo"]')?.addEventListener('click', handleUndo);
+  toolRow.querySelector('[data-tool="erase"]')?.addEventListener('click', handleErase);
+  toolRow.querySelector('[data-tool="notes"]')?.addEventListener('click', handleNotesToggle);
+  toolRow.querySelector('[data-tool="hint"]')?.addEventListener('click', handleHint);
+
+  // Number Pad
+  const numpad = document.createElement('div');
+  numpad.className = 'numpad';
+  numpad.style.gridTemplateColumns = `repeat(${size}, 1fr)`;
+
+  for (let d = 1; d <= size; d++) {
+    let placedCount = 0;
+    for (const v of s.values) if (v === d) placedCount++;
+    const remaining = Math.max(0, size - placedCount);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = remaining === 0 ? 'num-btn num-btn--done' : 'num-btn';
+    btn.dataset.digit = String(d);
+    btn.innerHTML = `
+      <span class="num-btn__digit">${d}</span>
+      <span class="num-btn__left">${remaining === 0 ? '✓' : `${remaining} left`}</span>
+    `;
+    btn.addEventListener('click', () => handleDigitInput(d));
+    numpad.append(btn);
+  }
+
+  screen.append(hud, statusBar, boardWrap, liveStrip, toolRow, numpad);
+
+  // Modals (Theorem Intro, Pause, Victory, Game Over)
+  const modal = buildModal(s);
+  if (modal) screen.append(modal);
+
+  appRoot.replaceChildren(screen);
 }
 
-function renderModal(): void {
-  if (!modalHostEl || !session) return;
-  const s = session;
-
-  if (!s.paused && !s.showTheoremModal && s.status === 'playing') {
-    modalHostEl.replaceChildren();
-    return;
-  }
+function buildModal(s: ActiveSession): HTMLElement | null {
+  if (!s.showGuideModal && !s.paused && s.status === 'playing') return null;
 
   const backdrop = document.createElement('div');
   backdrop.className = 'modal-backdrop';
-
   const card = document.createElement('div');
   card.className = 'modal-card';
 
-  if (s.showTheoremModal && s.status === 'playing' && !s.paused) {
-    card.innerHTML = renderTheoremModalContent(s);
-    card.querySelector('[data-action="start-theorem"]')?.addEventListener('click', () => {
+  if (s.showGuideModal && s.status === 'playing' && !s.paused) {
+    const theory = s.puzzle.theoryRule;
+    const meta = theory ? getTheoryMetadata(theory) : null;
+
+    card.innerHTML = `
+      <span class="hud-eyebrow">${s.eyebrow}</span>
+      <h2 class="modal-title">${meta ? meta.title : 'Calcudoku Rules'}</h2>
+      <p class="modal-stat">
+        Fill each row &amp; column${s.puzzle.useBoxes ? ' &amp; 2×3 box' : ''} with
+        <strong>1–${s.puzzle.size}</strong> exactly once.
+        ${meta ? `<br/>${meta.summary}` : ''}
+      </p>
+      ${
+        meta
+          ? `<div class="theory-example-box">${meta.shortLabel} values: ${meta.examples}</div>`
+          : ''
+      }
+      <p class="modal-stat">
+        Operators: <strong>${formatOps(s.puzzle.allowedOperators)}</strong><br/>
+        <span style="font-size:0.78rem">− and ÷ always use 2 cells (larger op smaller). Every puzzle has 1 unique solution.</span>
+      </p>
+      <div class="modal-actions">
+        <button type="button" class="btn btn-primary" data-action="close-guide">Start Puzzle</button>
+      </div>
+    `;
+    card.querySelector('[data-action="close-guide"]')?.addEventListener('click', () => {
       sfx.playPing();
-      s.showTheoremModal = false;
-      renderModal();
+      s.showGuideModal = false;
+      renderPlayScreen();
     });
   } else if (s.paused) {
     card.innerHTML = `
       <h2 class="modal-title">Paused</h2>
-      <p class="modal-stat">Score: <strong>${s.score}</strong> · Moves left: <strong>${s.movesLeft}</strong></p>
+      <p class="modal-stat">Time: <strong>${formatTimeSec(s.elapsedSec)}</strong> · Mistakes: <strong>${s.mistakes}</strong> · Hints: <strong>${s.hintsUsed}</strong></p>
       <div class="modal-actions">
         <button type="button" class="btn btn-primary" data-action="resume">Resume</button>
-        <button type="button" class="btn btn-secondary" data-action="restart">Restart</button>
+        <button type="button" class="btn btn-secondary" data-action="restart">Restart Puzzle</button>
         <button type="button" class="btn btn-ghost" data-action="exit">${s.mode === 'journey' ? 'Levels' : 'Home'}</button>
       </div>
     `;
-    card.querySelector('[data-action="resume"]')?.addEventListener('click', () => togglePause(false));
-    card.querySelector('[data-action="restart"]')?.addEventListener('click', () => restartCurrentSession());
+    card.querySelector('[data-action="resume"]')?.addEventListener('click', () => {
+      s.paused = false;
+      renderPlayScreen();
+    });
+    card.querySelector('[data-action="restart"]')?.addEventListener('click', restartSession);
     card.querySelector('[data-action="exit"]')?.addEventListener('click', () => {
       navigate(s.mode === 'journey' ? 'levels' : 'home');
     });
-  } else if (s.status === 'won' && s.level) {
-    const nextLevel = getLevelById(s.level.id + 1);
-    const finalScore = calculateFinalLevelScore(s.score, s.movesLeft);
-    const bonusText = s.movesBonus > 0 ? ` (+${s.movesBonus} moves bonus)` : '';
+  } else if (s.status === 'won') {
+    const nextLevel = s.level ? getLevelById(s.level.id + 1) : undefined;
     card.innerHTML = `
-      <h2 class="modal-title">Level Complete!</h2>
+      <span class="hud-eyebrow">${s.mode === 'daily' ? `Daily Streak: 🔥 ${progress.dailyStreak}` : s.eyebrow}</span>
+      <h2 class="modal-title">Solved!</h2>
       <div class="modal-stars" aria-label="${s.earnedStars} out of 3 stars">${'★'.repeat(s.earnedStars)}${'☆'.repeat(3 - s.earnedStars)}</div>
-      ${s.isNewBest ? '<span class="new-best-badge">New High Score</span>' : ''}
-      <p class="modal-stat">Score: <strong>${finalScore}</strong>${bonusText}</p>
+      <p class="modal-stat">
+        Time: <strong>${formatTimeSec(s.elapsedSec)}</strong><br/>
+        Mistakes: <strong>${s.mistakes}</strong> · Hints: <strong>${s.hintsUsed}</strong>
+      </p>
       <div class="modal-actions">
         ${nextLevel ? '<button type="button" class="btn btn-primary" data-action="next">Next Level</button>' : ''}
+        ${s.mode === 'quick' ? '<button type="button" class="btn btn-primary" data-action="another">New Puzzle</button>' : ''}
         <button type="button" class="btn btn-secondary" data-action="replay">Play Again</button>
-        <button type="button" class="btn btn-ghost" data-action="levels">Levels</button>
+        <button type="button" class="btn btn-ghost" data-action="exit">${s.mode === 'journey' ? 'Levels' : 'Home'}</button>
       </div>
     `;
     card.querySelector('[data-action="next"]')?.addEventListener('click', () => {
-      if (nextLevel) {
-        startJourneyLevel(nextLevel.id);
-      }
+      if (nextLevel) startJourneyLevel(nextLevel.id, true);
     });
-    card.querySelector('[data-action="replay"]')?.addEventListener('click', () => restartCurrentSession());
-    card.querySelector('[data-action="levels"]')?.addEventListener('click', () => navigate('levels'));
+    card.querySelector('[data-action="another"]')?.addEventListener('click', () => {
+      startQuickPuzzle(quickOpts);
+    });
+    card.querySelector('[data-action="replay"]')?.addEventListener('click', restartSession);
+    card.querySelector('[data-action="exit"]')?.addEventListener('click', () => {
+      navigate(s.mode === 'journey' ? 'levels' : 'home');
+    });
   } else {
-    const title =
-      s.mode === 'endless'
-        ? 'Run Over'
-        : s.lostReason === 'stuck'
-          ? 'Stuck — No Moves Left'
-          : 'Out of Moves';
     card.innerHTML = `
-      <h2 class="modal-title">${title}</h2>
-      ${s.isNewBest ? '<span class="new-best-badge">New Best Score</span>' : ''}
-      <p class="modal-stat">Final Score: <strong>${s.score}</strong></p>
+      <span class="hud-eyebrow">Challenge Mode</span>
+      <h2 class="modal-title">Out of Hearts</h2>
+      <p class="modal-stat">You hit ${s.maxMistakes} mistakes. Retry or switch to relaxing Zen mode!</p>
       <div class="modal-actions">
-        <button type="button" class="btn btn-primary" data-action="retry">Retry</button>
-        <button type="button" class="btn btn-ghost" data-action="home">${s.mode === 'journey' ? 'Levels' : 'Home'}</button>
+        <button type="button" class="btn btn-primary" data-action="retry">Retry Puzzle</button>
+        <button type="button" class="btn btn-secondary" data-action="switch-zen">Continue in Zen Mode</button>
+        <button type="button" class="btn btn-ghost" data-action="exit">${s.mode === 'journey' ? 'Levels' : 'Home'}</button>
       </div>
     `;
-    card.querySelector('[data-action="retry"]')?.addEventListener('click', () => restartCurrentSession());
-    card.querySelector('[data-action="home"]')?.addEventListener('click', () => {
+    card.querySelector('[data-action="retry"]')?.addEventListener('click', restartSession);
+    card.querySelector('[data-action="switch-zen"]')?.addEventListener('click', () => {
+      progress = { ...progress, feedbackMode: 'zen' };
+      saveV4Progress(progress);
+      s.status = 'playing';
+      s.message = 'Switched to Zen mode — keep solving!';
+      s.messageTone = 'valid';
+      startTimer();
+      renderPlayScreen();
+    });
+    card.querySelector('[data-action="exit"]')?.addEventListener('click', () => {
       navigate(s.mode === 'journey' ? 'levels' : 'home');
     });
   }
 
   backdrop.append(card);
-  modalHostEl.replaceChildren(backdrop);
+  return backdrop;
 }
 
-// Start on Home screen.
+// Desktop keyboard support (1–6, Arrows, N=Notes, H=Hint, Z=Undo, Backspace=Erase)
+window.addEventListener('keydown', (e) => {
+  if (currentScreen !== 'play' || !session || session.status !== 'playing' || session.paused || session.showGuideModal) {
+    return;
+  }
+  const { size } = session.puzzle;
+  if (e.key >= '1' && e.key <= String(size)) {
+    e.preventDefault();
+    handleDigitInput(Number(e.key));
+  } else if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') {
+    e.preventDefault();
+    handleErase();
+  } else if (e.key.toLowerCase() === 'n') {
+    e.preventDefault();
+    handleNotesToggle();
+  } else if (e.key.toLowerCase() === 'h') {
+    e.preventDefault();
+    handleHint();
+  } else if (e.key.toLowerCase() === 'z') {
+    e.preventDefault();
+    handleUndo();
+  } else if (
+    (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') &&
+    session.selectedIdx !== null
+  ) {
+    e.preventDefault();
+    const r = Math.floor(session.selectedIdx / size);
+    const c = session.selectedIdx % size;
+    const nr = e.key === 'ArrowUp' ? Math.max(0, r - 1) : e.key === 'ArrowDown' ? Math.min(size - 1, r + 1) : r;
+    const nc = e.key === 'ArrowLeft' ? Math.max(0, c - 1) : e.key === 'ArrowRight' ? Math.min(size - 1, c + 1) : c;
+    handleCellSelect(nr * size + nc);
+  }
+});
+
 navigate('home');

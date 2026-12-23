@@ -1,8 +1,3 @@
-import type { MoveTier } from '../core/types';
-
-/** C-major pentatonic scale frequencies (Hz) for ascending selection feedback. */
-const PENTATONIC_SCALE = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.51] as const;
-
 /** Trigger subtle mobile haptic feedback when supported by the browser. */
 export function triggerHaptic(pattern: number | number[]): void {
   try {
@@ -15,8 +10,8 @@ export function triggerHaptic(pattern: number | number[]): void {
 }
 
 /**
- * Procedural Web Audio API sound effects engine.
- * Lazily creates its AudioContext on the first user gesture and requires zero audio files.
+ * Procedural Web Audio API sound engine for Number Swap V4 (Calcudoku × Number Theory).
+ * Zero external audio files — initializes lazily on first user gesture.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -31,16 +26,11 @@ export class SoundEngine {
   }
 
   private ensureContext(): AudioContext | null {
-    if (this.volume <= 0.001) {
-      return null;
-    }
-    if (typeof window === 'undefined') {
-      return null;
-    }
-    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AudioCtx) {
-      return null;
-    }
+    if (this.volume <= 0.001 || typeof window === 'undefined') return null;
+    const AudioCtx =
+      window.AudioContext ??
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return null;
     if (!this.ctx) {
       try {
         this.ctx = new AudioCtx();
@@ -50,7 +40,7 @@ export class SoundEngine {
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {
-        // Ignore resume failure until next gesture.
+        // Ignore until next user gesture.
       });
     }
     return this.ctx;
@@ -79,7 +69,7 @@ export class SoundEngine {
 
     const scaledPeak = Math.max(0.0001, gainPeak * this.volume);
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(scaledPeak, now + 0.012);
+    gain.gain.linearRampToValueAtTime(scaledPeak, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     osc.connect(gain);
@@ -89,117 +79,69 @@ export class SoundEngine {
     osc.stop(now + duration + 0.02);
   }
 
-  playSelectStep(index: number): void {
-    const freq = PENTATONIC_SCALE[Math.min(index, PENTATONIC_SCALE.length - 1)] ?? 523.25;
-    this.tone(freq, 0.11, 'sine', 0.16);
+  playPing(): void {
+    this.tone(660, 0.09, 'sine', 0.11);
   }
 
-  playBacktrack(): void {
-    this.tone(330, 0.07, 'triangle', 0.09, 0, 260);
+  playSelect(): void {
+    this.tone(480, 0.045, 'sine', 0.06);
   }
 
-  playSumReady(isLoop: boolean): void {
-    if (isLoop) {
-      this.tone(659.25, 0.14, 'triangle', 0.14, 0);
-      this.tone(987.77, 0.18, 'sine', 0.15, 0.045);
-      triggerHaptic([14, 24, 18]);
+  playPlace(digit: number): void {
+    const scale = [392, 440, 493.88, 523.25, 587.33, 659.25];
+    const freq = scale[Math.max(0, Math.min(scale.length - 1, digit - 1))] ?? 523.25;
+    this.tone(freq, 0.1, 'sine', 0.13);
+    triggerHaptic(8);
+  }
+
+  playNoteToggle(): void {
+    this.tone(720, 0.045, 'triangle', 0.06);
+  }
+
+  playErase(): void {
+    this.tone(310, 0.07, 'triangle', 0.08, 0, 220);
+  }
+
+  playCageComplete(isTheory: boolean): void {
+    if (isTheory) {
+      this.tone(587.33, 0.12, 'triangle', 0.14, 0);
+      this.tone(880, 0.16, 'sine', 0.15, 0.055);
+      this.tone(1174.66, 0.22, 'sine', 0.13, 0.11);
+      triggerHaptic([12, 18, 12]);
     } else {
-      this.tone(880, 0.09, 'sine', 0.1, 0, 1046.5);
+      this.tone(523.25, 0.1, 'triangle', 0.12, 0);
+      this.tone(783.99, 0.16, 'sine', 0.13, 0.05);
       triggerHaptic(12);
     }
   }
 
-  playClear(tier: MoveTier): void {
-    switch (tier) {
-      case 'pair':
-        this.tone(523.25, 0.12, 'sine', 0.15, 0);
-        this.tone(659.25, 0.16, 'sine', 0.14, 0.05);
-        break;
-      case 'precision':
-        this.tone(523.25, 0.12, 'triangle', 0.15, 0);
-        this.tone(659.25, 0.12, 'triangle', 0.15, 0.045);
-        this.tone(783.99, 0.2, 'sine', 0.16, 0.09);
-        break;
-      case 'double_ten':
-        this.tone(523.25, 0.12, 'triangle', 0.16, 0);
-        this.tone(659.25, 0.14, 'triangle', 0.16, 0.045);
-        this.tone(783.99, 0.16, 'sine', 0.16, 0.09);
-        this.tone(1046.5, 0.24, 'sine', 0.18, 0.135);
-        triggerHaptic([15, 25, 22]);
-        break;
-      case 'overdrive':
-      case 'loop_burst':
-        this.tone(523.25, 0.12, 'sawtooth', 0.08, 0);
-        this.tone(659.25, 0.14, 'triangle', 0.15, 0.04);
-        this.tone(783.99, 0.16, 'triangle', 0.16, 0.08);
-        this.tone(1046.5, 0.2, 'sine', 0.18, 0.12);
-        this.tone(1318.51, 0.34, 'sine', 0.18, 0.17);
-        triggerHaptic([22, 24, 30]);
-        break;
-    }
+  playLineComplete(): void {
+    this.tone(523.25, 0.12, 'sine', 0.12, 0);
+    this.tone(659.25, 0.12, 'sine', 0.12, 0.05);
+    this.tone(1046.5, 0.24, 'triangle', 0.14, 0.1);
   }
 
-  playSpecialDetonate(wave: number, delaySec = 0): void {
-    const base = 240 + Math.min(wave, 4) * 55;
-    this.tone(base, 0.22, 'sawtooth', 0.11, delaySec, 72);
-    this.tone(base * 2, 0.16, 'triangle', 0.09, delaySec + 0.02, 160);
+  playHint(): void {
+    this.tone(880, 0.12, 'sine', 0.12, 0);
+    this.tone(1108.73, 0.18, 'triangle', 0.13, 0.06);
   }
 
-  playSwap(): void {
-    this.tone(440, 0.08, 'sine', 0.12, 0, 587.33);
-    this.tone(587.33, 0.09, 'sine', 0.12, 0.055, 659.25);
-    triggerHaptic(10);
-  }
-
-  playInvalid(): void {
-    this.tone(210, 0.12, 'triangle', 0.11, 0, 150);
-  }
-
-  playShuffle(): void {
-    this.tone(392, 0.08, 'sine', 0.1, 0);
-    this.tone(523.25, 0.08, 'sine', 0.1, 0.06);
-    this.tone(659.25, 0.1, 'sine', 0.11, 0.12);
+  playMistake(): void {
+    this.tone(210, 0.14, 'triangle', 0.13, 0, 145);
+    triggerHaptic([28, 22, 28]);
   }
 
   playWin(): void {
-    const chord = [523.25, 659.25, 783.99, 1046.5];
+    const chord = [523.25, 659.25, 783.99, 1046.5, 1318.51];
     chord.forEach((freq, i) => {
-      this.tone(freq, 0.38, 'triangle', 0.14, i * 0.075);
+      this.tone(freq, 0.42, 'triangle', 0.14, i * 0.075);
     });
-    triggerHaptic([20, 40, 20, 40, 35]);
+    triggerHaptic([20, 35, 20, 35, 40]);
   }
 
   playLose(): void {
-    this.tone(392, 0.18, 'triangle', 0.12, 0, 329.63);
-    this.tone(311.13, 0.28, 'sine', 0.12, 0.16, 220);
-  }
-
-  playPing(): void {
-    this.tone(659.25, 0.12, 'sine', 0.14);
-  }
-
-  playGoldenClear(): void {
-    this.tone(987.77, 0.12, 'triangle', 0.13, 0);
-    this.tone(1318.51, 0.22, 'sine', 0.14, 0.055);
-  }
-
-  playKeyCollect(): void {
-    const notes = [659.25, 783.99, 1046.5, 1318.51];
-    notes.forEach((freq, i) => {
-      this.tone(freq, 0.22, 'triangle', 0.16, i * 0.055);
-    });
-    triggerHaptic([18, 22, 26]);
-  }
-
-  playDefuse(): void {
-    this.tone(880, 0.1, 'sine', 0.13, 0);
-    this.tone(1174.66, 0.18, 'triangle', 0.14, 0.05);
-  }
-
-  playCountdownAlarm(): void {
-    this.tone(190, 0.16, 'sawtooth', 0.12, 0, 120);
-    this.tone(160, 0.22, 'sawtooth', 0.12, 0.14, 95);
-    triggerHaptic([35, 30, 35]);
+    this.tone(392, 0.18, 'triangle', 0.12, 0, 311.13);
+    this.tone(293.66, 0.3, 'sine', 0.12, 0.16, 210);
   }
 }
 
