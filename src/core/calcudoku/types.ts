@@ -6,6 +6,8 @@ export type Difficulty = 'easy' | 'medium' | 'hard';
 
 export type FeedbackMode = 'zen' | 'challenge';
 
+export type Lang = 'ar' | 'en';
+
 export type ChapterTheme = 'cyan' | 'emerald' | 'amber' | 'violet';
 
 export type GameMode = 'journey' | 'daily' | 'quick';
@@ -57,6 +59,7 @@ export interface HintResult {
   cageId: number;
   highlightCells: number[];
   reason: string;
+  reasonKind?: 'conflict' | 'last_cage' | 'last_row' | 'last_col' | 'only_fits' | 'focus';
 }
 
 export interface ChapterInfo {
@@ -110,4 +113,6 @@ export interface V4Progress {
   masterVolume: number;
   autoCleanNotes: boolean;
   showTimer: boolean;
+  lang: Lang;
+  tutorialDone: boolean;
 }

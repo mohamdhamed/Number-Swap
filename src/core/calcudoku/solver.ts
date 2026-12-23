@@ -424,6 +424,7 @@ export function findSmartHint(values: readonly number[], puzzle: Puzzle): HintRe
         cageId: cage?.id ?? -1,
         highlightCells: cage ? [...cage.cells] : [i],
         reason: `Row ${r}, Col ${c} has a conflict with the unique solution — try ${sol}.`,
+        reasonKind: 'conflict',
       };
     }
   }
@@ -441,6 +442,7 @@ export function findSmartHint(values: readonly number[], puzzle: Puzzle): HintRe
         cageId: cage.id,
         highlightCells: [...cage.cells],
         reason: `Last empty cell in cage ${label} — only ${sol} completes it!`,
+        reasonKind: 'last_cage',
       };
     }
   }
@@ -460,6 +462,7 @@ export function findSmartHint(values: readonly number[], puzzle: Puzzle): HintRe
         cageId: cage?.id ?? -1,
         highlightCells: rowCells,
         reason: `Row ${r + 1} is only missing ${sol}!`,
+        reasonKind: 'last_row',
       };
     }
   }
@@ -478,6 +481,7 @@ export function findSmartHint(values: readonly number[], puzzle: Puzzle): HintRe
         cageId: cage?.id ?? -1,
         highlightCells: colCells,
         reason: `Column ${c + 1} is only missing ${sol}!`,
+        reasonKind: 'last_col',
       };
     }
   }
@@ -504,6 +508,7 @@ export function findSmartHint(values: readonly number[], puzzle: Puzzle): HintRe
         cageId: cage?.id ?? -1,
         highlightCells: cage ? [...cage.cells] : [i],
         reason: `Only ${sol} fits Row ${r}, Col ${c}${opNote}.`,
+        reasonKind: 'only_fits',
       };
     }
     if (cands.length < bestCandCount) {
@@ -526,6 +531,7 @@ export function findSmartHint(values: readonly number[], puzzle: Puzzle): HintRe
       reason: cage
         ? `Focus on cage ${label} — this cell must be ${sol}.`
         : `This cell must be ${sol}.`,
+      reasonKind: 'focus',
     };
   }
 

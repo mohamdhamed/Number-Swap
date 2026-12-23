@@ -1,7 +1,7 @@
 {
-  "name": "Number Swap — Calcudoku Logic",
-  "short_name": "Number Swap",
-  "description": "Calcudoku × Number Theory: unique-solution 4×4–6×6 logic puzzles with +, −, ×, ÷ and Theory Cages.",
+  "name": "تبديل الأرقام — سودوكو حسابي",
+  "short_name": "تبديل الأرقام",
+  "description": "ألغاز سودوكو حسابي × نظريات الأعداد (4×4 إلى 6×6) بحل وحيد مضمون وجولة تعليمية تفاعلية.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

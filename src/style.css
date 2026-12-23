@@ -1067,3 +1067,101 @@ button:disabled {
   pointer-events: none;
   white-space: nowrap;
 }
+
+/* RTL + Tutorial Polish */
+html[dir='rtl'] body {
+  font-family: 'Noto Sans Arabic', 'Tajawal', 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+html[dir='rtl'] .daily-card,
+html[dir='rtl'] .level-card {
+  text-align: right;
+}
+
+html[dir='rtl'] .chapter-header {
+  border-left: 1px solid var(--border);
+  border-right: 4px solid var(--accent);
+}
+html[dir='rtl'] .chapter-header--emerald { border-right-color: var(--emerald); }
+html[dir='rtl'] .chapter-header--amber { border-right-color: var(--amber); }
+html[dir='rtl'] .chapter-header--violet { border-right-color: var(--violet); }
+
+.lang-chip-bar {
+  display: flex;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.lang-toggle-btn {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+  font-weight: 800;
+}
+
+.lang-toggle-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.tutorial-banner {
+  background: linear-gradient(135deg, rgba(30, 58, 138, 0.42), rgba(17, 26, 46, 0.96));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  border-radius: 13px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.tutorial-banner__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.tutorial-banner__step {
+  font-size: 0.7rem;
+  font-weight: 800;
+  color: var(--amber);
+}
+
+.tutorial-banner__title {
+  font-size: 0.9rem;
+  font-weight: 900;
+  color: #fef3c7;
+}
+
+.tutorial-banner__body {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: #e2e8f0;
+}
+
+.num-btn--guide {
+  border-color: var(--amber);
+  background: rgba(251, 191, 36, 0.22);
+  color: #fef08a;
+  box-shadow: 0 0 18px rgba(251, 191, 36, 0.35);
+  animation: guidePulse 0.95s infinite ease-in-out;
+}
+
+@keyframes guidePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.06); }
+}
+
+.calc-board,
+.numpad,
+.timer-pill {
+  direction: ltr;
+}
+
+.calc-board .cage-label {
+  left: 3px;
+  right: auto;
+}

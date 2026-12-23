@@ -16,6 +16,8 @@ export function createDefaultV4Progress(): V4Progress {
     masterVolume: 0.8,
     autoCleanNotes: true,
     showTimer: true,
+    lang: 'ar',
+    tutorialDone: false,
   };
 }
 
@@ -29,6 +31,7 @@ export function loadV4Progress(storage: Storage | undefined = globalThis.localSt
     const parsed = JSON.parse(raw) as Partial<V4Progress>;
     const vol = typeof parsed.masterVolume === 'number' ? parsed.masterVolume : fallback.masterVolume;
     const mode: FeedbackMode = parsed.feedbackMode === 'challenge' ? 'challenge' : 'zen';
+    const lang = parsed.lang === 'en' ? 'en' : 'ar';
 
     return {
       levelsCompleted:
@@ -65,6 +68,8 @@ export function loadV4Progress(storage: Storage | undefined = globalThis.localSt
       masterVolume: Math.min(1, Math.max(0, vol)),
       autoCleanNotes: typeof parsed.autoCleanNotes === 'boolean' ? parsed.autoCleanNotes : true,
       showTimer: typeof parsed.showTimer === 'boolean' ? parsed.showTimer : true,
+      lang,
+      tutorialDone: typeof parsed.tutorialDone === 'boolean' ? parsed.tutorialDone : false,
     };
   } catch {
     return fallback;

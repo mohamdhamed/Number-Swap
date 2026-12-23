@@ -24,6 +24,11 @@ import {
 } from '../src/core/calcudoku/theorems';
 import type { GridSize, Puzzle } from '../src/core/calcudoku/types';
 import {
+  TUTORIAL_INITIAL_VALUES,
+  TUTORIAL_PUZZLE,
+  TUTORIAL_STEPS,
+} from '../src/core/calcudoku/tutorial';
+import {
   createDefaultV4Progress,
   recordDailyWin,
   recordLevelWin,
@@ -204,5 +209,19 @@ describe('V4 progress & star calculations', () => {
     expect(p.dailyStreak).toBe(2);
     p = recordDailyWin(p, '2026-12-26'); // gap resets streak
     expect(p.dailyStreak).toBe(1);
+    expect(p.lang).toBe('ar');
+    expect(p.tutorialDone).toBe(false);
+  });
+
+  it('validates the guided tutorial puzzle and completing all 4 steps solves it', () => {
+    assertValidPuzzle(TUTORIAL_PUZZLE);
+    const board = [...TUTORIAL_INITIAL_VALUES];
+    expect(isPuzzleSolved(board, TUTORIAL_PUZZLE)).toBe(false);
+    for (const step of TUTORIAL_STEPS) {
+      expect(board[step.targetCell]).toBe(0);
+      expect(TUTORIAL_PUZZLE.solution[step.targetCell]).toBe(step.expectedDigit);
+      board[step.targetCell] = step.expectedDigit;
+    }
+    expect(isPuzzleSolved(board, TUTORIAL_PUZZLE)).toBe(true);
   });
 });
